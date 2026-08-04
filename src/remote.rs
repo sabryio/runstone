@@ -69,8 +69,10 @@ impl RemoteHub {
             // worker may have registered the same workflow already).
             if registry.get(&reg.name).is_none() {
                 use crate::RemoteWorkflow;
-                let mut config = WorkflowConfig::default();
-                config.concurrency_limit = reg.concurrency_limit;
+                let config = WorkflowConfig {
+                    concurrency_limit: reg.concurrency_limit,
+                    ..Default::default()
+                };
                 let rw = RemoteWorkflow::new_dynamic(reg.name.clone(), Arc::clone(self))
                     .with_config(config);
                 registry.register_remote(reg.name, Arc::new(rw));

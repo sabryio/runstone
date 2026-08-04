@@ -67,9 +67,9 @@ impl RunReader for MemoryStateStore {
         let mut items: Vec<RunSnapshot> = guard
             .runs
             .values()
-            .filter(|r| filter.workflow.as_deref().map_or(true, |w| w == r.workflow))
-            .filter(|r| filter.since.map_or(true, |since| r.created_at >= since))
-            .filter(|r| filter.event_id.map_or(true, |eid| r.event_id == Some(eid)))
+            .filter(|r| filter.workflow.as_deref().is_none_or(|w| w == r.workflow))
+            .filter(|r| filter.since.is_none_or(|since| r.created_at >= since))
+            .filter(|r| filter.event_id.is_none_or(|eid| r.event_id == Some(eid)))
             .cloned()
             .collect();
         items.sort_by_key(|r| std::cmp::Reverse(r.created_at));
@@ -257,24 +257,24 @@ impl EventSubscriber for MemoryEventBus {
 // Test-only clock for fast-forwarding time in tests
 // ============================================================================
 
-#[cfg(any(test))]
+#[cfg(test)]
 use crate::Clock;
-#[cfg(any(test))]
+#[cfg(test)]
 use std::time::Duration;
-#[cfg(any(test))]
+#[cfg(test)]
 use tokio::sync::watch;
 
 /// Test-only clock that allows fast-forwarding virtual time.
 ///
 /// Drop-in substitute for `RealClock` that enables instant time progression
 /// in tests without waiting for actual duration to elapse.
-#[cfg(any(test))]
+#[cfg(test)]
 pub struct TestClock {
     elapsed: watch::Sender<Duration>,
     total: std::sync::Mutex<Duration>,
 }
 
-#[cfg(any(test))]
+#[cfg(test)]
 impl TestClock {
     pub fn new() -> Arc<Self> {
         let (tx, _rx) = watch::channel(Duration::ZERO);
@@ -293,7 +293,7 @@ impl TestClock {
     }
 }
 
-#[cfg(any(test))]
+#[cfg(test)]
 #[async_trait]
 impl Clock for TestClock {
     async fn sleep(&self, duration: Duration) {

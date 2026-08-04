@@ -492,7 +492,7 @@ impl WorkflowInvoker for Orchestrator {
 /// Test utilities for in-process engine testing with virtual time control.
 ///
 /// These utilities are available in both unit tests and integration tests.
-#[cfg(any(test))]
+#[cfg(test)]
 pub mod test {
     use super::*;
     use crate::{
