@@ -1,12 +1,26 @@
 import { WorkflowClientError } from "./errors.js";
 import type { WorkflowDefinition, EventDefinition } from "./workflow.js";
-import type { ApiErrorBody, Paginated, RunId, RunSnapshot, RunStatus, StepRecord } from "./wire.js";
+import type { ApiErrorBody, Paginated, PublishResponse, RunId, RunSnapshot, RunStatus, StepRecord } from "./wire.js";
 import { isTerminal } from "./wire.js";
 
 export interface RunHandle<Out> {
   readonly id: RunId;
   status(): Promise<RunStatus>;
   wait(opts?: { timeoutMs?: number; pollIntervalMs?: number }): Promise<Out>;
+}
+
+// ISP: EventHandle is separate from RunHandle — callers that publish events
+// and want to track spawned runs get this; callers that only trigger directly
+// never see it.
+export interface EventHandle {
+  /** The event ID returned by POST /publish/:event. */
+  readonly id: RunId;
+  /**
+   * Polls GET /runs?event_id=... until at least one run exists, then returns
+   * a RunHandle for each run the event spawned (fan-out: one per subscriber).
+   * Pass the expected output type as a type argument: event.runs<MyOutput>()
+   */
+  runs<Out = unknown>(opts?: { timeoutMs?: number; pollIntervalMs?: number }): Promise<RunHandle<Out>[]>;
 }
 
 export interface RunQuery {
@@ -30,7 +44,7 @@ export interface WorkflowClient {
     at: Date,
   ): Promise<RunHandle<Out>>;
 
-  publish<T>(event: EventDefinition<T>, payload: T): Promise<void>;
+  publish<T>(event: EventDefinition<T>, payload: T): Promise<EventHandle>;
 
   run<Out = unknown>(id: RunId): Promise<RunHandle<Out>>;
   runs(): RunQuery;
@@ -54,10 +68,15 @@ class HttpWorkflowClient implements WorkflowClient {
       headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
     });
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({
-        error: "unknown",
-        message: res.statusText,
-      }))) as ApiErrorBody;
+      let body: ApiErrorBody;
+      try {
+        const parsed = await res.json();
+        body = parsed != null && typeof parsed === "object"
+          ? parsed as ApiErrorBody
+          : { error: "unknown", message: res.statusText || `HTTP ${res.status}` };
+      } catch {
+        body = { error: "unknown", message: res.statusText || `HTTP ${res.status}` };
+      }
       throw new WorkflowClientError(res.status, body);
     }
     if (res.status === 204) return undefined as T;
@@ -97,12 +116,13 @@ class HttpWorkflowClient implements WorkflowClient {
     return this.makeHandle<Out>(run_id);
   }
 
-  async publish<T>(event: EventDefinition<T>, payload: T): Promise<void> {
+  async publish<T>(event: EventDefinition<T>, payload: T): Promise<EventHandle> {
     event.schema.parse(payload);
-    await this.request<void>(`/publish/${event.name}`, {
+    const { event_id } = await this.request<PublishResponse>(`/publish/${event.name}`, {
       method: "POST",
       body: JSON.stringify({ payload }),
     });
+    return this.makeEventHandle(event_id);
   }
 
   async run<Out = unknown>(id: RunId): Promise<RunHandle<Out>> {
@@ -139,6 +159,30 @@ class HttpWorkflowClient implements WorkflowClient {
 
   async health(): Promise<{ status: string; workflows: string[] }> {
     return this.request(`/health`);
+  }
+
+  private makeEventHandle(eventId: RunId): EventHandle {
+    return {
+      id: eventId,
+      runs: async <Out = unknown>(opts?: { timeoutMs?: number; pollIntervalMs?: number }) => {
+        const timeoutMs = opts?.timeoutMs ?? 10_000;
+        const pollIntervalMs = opts?.pollIntervalMs ?? 200;
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          const page = await this.request<Paginated<RunSnapshot>>(
+            `/runs?event_id=${encodeURIComponent(eventId)}`,
+          );
+          if (page.items.length > 0) {
+            return page.items.map((r) => this.makeHandle<Out>(r.id));
+          }
+          await new Promise((r) => setTimeout(r, pollIntervalMs));
+        }
+        throw new WorkflowClientError(408, {
+          error: "timeout",
+          message: `no runs found for event ${eventId} within ${timeoutMs}ms`,
+        });
+      },
+    };
   }
 
   private makeHandle<Out>(id: RunId): RunHandle<Out> {

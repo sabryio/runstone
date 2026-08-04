@@ -73,6 +73,17 @@ impl RemoteHub {
         );
     }
 
+    /// Returns the workflow names registered by the given worker.
+    /// Used by the HTTP layer to clean up subscriptions on disconnect.
+    pub fn workflows_for_worker(&self, worker_id: &str) -> Vec<String> {
+        self.workers
+            .lock()
+            .unwrap()
+            .get(worker_id)
+            .map(|wfs| wfs.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// Called when a worker disconnects (graceful stop or detected failure).
     /// Removes the workflow from the registry only if no other worker covers it.
     pub fn unregister_worker(&self, worker_id: &str, registry: &Registry) {

@@ -77,17 +77,14 @@ async function main() {
   console.log("═══ Demo 2: Event-Driven Trigger ═══");
   console.log("→ Publishing 'ai/summarize.content' event...");
 
-  // Publish the event — if workflows subscribe to this event, they trigger
-  await client.publish(contentSummarizeEvent, {
+  // publish() now returns an EventHandle — use it to track spawned runs.
+  const event = await client.publish(contentSummarizeEvent, {
     contentId: "content_789",
     bucket: "my-bucket",
     key: "transcripts/roadmap-2024.txt",
     clientId: "client_101",
   });
-  console.log("  ✓ Event published");
-
-  // Note: In a real event-driven system, you'd use the Registry to subscribe
-  // workflows to events. For now, this demonstrates the event publishing API.
+  console.log(`  ✓ Event published — event_id: ${event.id}`);
   console.log(
     "  ℹ️  To make workflows auto-trigger on events, register them with"
   );

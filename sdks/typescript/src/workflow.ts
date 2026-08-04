@@ -7,6 +7,16 @@ export interface WorkflowDefinition<In, Out> {
   readonly output: ZodType<Out>;
   /** Present when this definition is used as a worker. Absent for client-only use. */
   readonly handler?: (ctx: Context, input: In) => Promise<Out>;
+  /**
+   * Declares that this workflow is triggered automatically whenever the given
+   * event is published. The event payload is passed directly as the workflow
+   * input — shapes must be compatible.
+   *
+   * When a worker starts, it sends this binding to the engine via
+   * POST /internal/workers so the subscription is registered dynamically
+   * without any Rust code changes.
+   */
+  readonly on?: EventDefinition<In>;
   readonly timeoutMs?: number;
   readonly retry?: RetryPolicy;
   readonly concurrencyLimit?: number;
@@ -40,6 +50,7 @@ export function defineWorkflow<In, Out>(config: {
   input: ZodType<In>;
   output: ZodType<Out>;
   handler?: (ctx: Context, input: In) => Promise<Out>;
+  on?: EventDefinition<In>;
   timeoutMs?: number;
   retry?: RetryPolicy;
   concurrencyLimit?: number;

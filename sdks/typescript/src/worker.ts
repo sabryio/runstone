@@ -1,5 +1,5 @@
 import type { WorkflowDefinition, Context as WorkflowContext, EventDefinition } from "./workflow.js";
-import type { StepRecord, StepWriteRequest, WaitEventResponse } from "./wire.js";
+import type { StepRecord, StepWriteRequest, SubscriptionEntry, WaitEventResponse } from "./wire.js";
 
 interface LeaseResponse {
   run_id: string;
@@ -238,19 +238,28 @@ export function createWorker(opts: WorkerOptions): Worker {
     if (executableWorkflows.length === 0) {
       throw new Error("createWorker requires at least one workflow with a handler");
     }
+    // Collect event → workflow bindings from workflows that declare `on`.
+    const subscriptions: SubscriptionEntry[] = executableWorkflows
+      .filter((w) => w.on != null)
+      .map((w) => ({ event: w.on!.name, workflow: w.name }));
+
     const res = await fetch(`${baseUrl}/internal/workers`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         worker_id: workerId,
         workflows: executableWorkflows.map((w) => w.name),
+        subscriptions,
       }),
     });
     if (!res.ok) {
       throw new Error(`worker registration failed: ${res.status} ${await res.text()}`);
     }
     const { registered } = (await res.json()) as { registered: string[] };
-    console.log(`[worker] registered workflows: ${registered.join(", ")}`);
+    const subSummary = subscriptions.length > 0
+      ? ` (subscriptions: ${subscriptions.map((s) => `${s.event} → ${s.workflow}`).join(", ")})`
+      : "";
+    console.log(`[worker] registered workflows: ${registered.join(", ")}${subSummary}`);
   }
 
   async function unregister(): Promise<void> {

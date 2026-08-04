@@ -98,7 +98,7 @@ impl Orchestrator {
         }
         let run_id = RunId::new();
         self.store
-            .create_run(run_id, workflow, input.clone())
+            .create_run(run_id, workflow, input.clone(), None)
             .await?;
         self.spawn_execution(run_id, def, input);
         Ok(run_id)
@@ -118,7 +118,7 @@ impl Orchestrator {
             })?;
         let run_id = RunId::new();
         self.store
-            .create_run(run_id, workflow, input.clone())
+            .create_run(run_id, workflow, input.clone(), None)
             .await?;
 
         let this = self.clone();
@@ -172,7 +172,7 @@ impl Orchestrator {
         &self,
         name: &str,
         payload: serde_json::Value,
-    ) -> Result<(), WorkflowError> {
+    ) -> Result<RunId, WorkflowError> {
         self.publish_correlated(name, None, payload).await
     }
 
@@ -181,18 +181,62 @@ impl Orchestrator {
         name: &str,
         correlation_id: Option<&str>,
         payload: serde_json::Value,
-    ) -> Result<(), WorkflowError> {
+    ) -> Result<RunId, WorkflowError> {
+        let event_id = RunId::new();
         self.publisher
             .publish(name, correlation_id, payload.clone())
             .await?;
-        // Fan-out subscriptions always broadcast without correlation
         for sub in self.registry.subscribers_for(name) {
             let input = (sub.map)(payload.clone());
-            if let Err(e) = self.trigger(&sub.workflow, input).await {
+            if let Err(e) = self
+                .trigger_with_event(&sub.workflow, input, event_id)
+                .await
+            {
                 tracing::error!(event = name, workflow = %sub.workflow, error = %e, "subscriber trigger failed");
             }
         }
-        Ok(())
+        Ok(event_id)
+    }
+
+    /// Like `trigger`, but stamps the run with the event that caused it.
+    async fn trigger_with_event(
+        &self,
+        workflow: &str,
+        input: serde_json::Value,
+        event_id: RunId,
+    ) -> Result<RunId, WorkflowError> {
+        if self.draining.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(WorkflowError::Internal(
+                "engine is draining, not accepting new runs".into(),
+            ));
+        }
+        if self.paused.lock().unwrap().contains(workflow) {
+            return Err(WorkflowError::Internal(format!(
+                "workflow '{workflow}' is paused"
+            )));
+        }
+        let def = self
+            .registry
+            .get(workflow)
+            .ok_or_else(|| WorkflowError::UnknownWorkflow {
+                name: workflow.to_string(),
+            })?;
+        if let Some(limit) = def.config().concurrency_limit {
+            let mut counts = self.active_counts.lock().unwrap();
+            let count = counts.entry(workflow.to_string()).or_insert(0);
+            if *count >= limit {
+                return Err(WorkflowError::ConcurrencyLimitReached {
+                    workflow: workflow.to_string(),
+                });
+            }
+            *count += 1;
+        }
+        let run_id = RunId::new();
+        self.store
+            .create_run(run_id, workflow, input.clone(), Some(event_id))
+            .await?;
+        self.spawn_execution(run_id, def, input);
+        Ok(run_id)
     }
 
     pub async fn get_run(&self, id: RunId) -> Result<RunSnapshot, WorkflowError> {
@@ -356,7 +400,7 @@ impl WorkflowInvoker for Orchestrator {
             })?;
         let run_id = RunId::new();
         self.store
-            .create_run(run_id, workflow, input.clone())
+            .create_run(run_id, workflow, input.clone(), None)
             .await?;
         let ctx = Context::new(
             run_id,

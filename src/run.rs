@@ -31,6 +31,9 @@ pub struct RunSnapshot {
     pub workflow: String,
     pub status: RunStatus,
     pub input: serde_json::Value,
+    /// Set only for event-triggered runs; None for direct trigger() / schedule() calls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<RunId>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -47,8 +50,9 @@ pub struct StepRecord {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunFilter {
     pub workflow: Option<String>,
-    pub status: Option<String>, // matched against the RunStatus tag
+    pub status: Option<String>,
     pub since: Option<DateTime<Utc>>,
+    pub event_id: Option<RunId>,
     pub limit: Option<u32>,
     pub cursor: Option<String>,
 }

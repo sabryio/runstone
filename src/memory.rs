@@ -69,6 +69,7 @@ impl RunReader for MemoryStateStore {
             .values()
             .filter(|r| filter.workflow.as_deref().map_or(true, |w| w == r.workflow))
             .filter(|r| filter.since.map_or(true, |since| r.created_at >= since))
+            .filter(|r| filter.event_id.map_or(true, |eid| r.event_id == Some(eid)))
             .cloned()
             .collect();
         items.sort_by_key(|r| std::cmp::Reverse(r.created_at));
@@ -100,6 +101,7 @@ impl StateStore for MemoryStateStore {
         id: RunId,
         workflow: &str,
         input: serde_json::Value,
+        event_id: Option<RunId>,
     ) -> Result<(), WorkflowError> {
         let now = Utc::now();
         let snapshot = RunSnapshot {
@@ -107,6 +109,7 @@ impl StateStore for MemoryStateStore {
             workflow: workflow.to_string(),
             status: RunStatus::Pending,
             input,
+            event_id,
             created_at: now,
             updated_at: now,
         };

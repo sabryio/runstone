@@ -59,7 +59,7 @@ pub fn router(
     Router::new()
         .route("/trigger/:workflow", post(trigger))
         .route("/schedule/:workflow", post(schedule))
-        .route("/publish/:event", post(publish))
+        .route("/publish/*event", post(publish))
         .route("/runs", get(list_runs))
         .route("/runs/:id", get(get_run))
         .route("/runs/:id/history", get(history))
@@ -70,7 +70,7 @@ pub fn router(
         .route("/metrics", get(metrics))
         .route("/internal/lease/:workflow", get(lease))
         .route("/internal/complete/:run_id", post(complete))
-        .route("/internal/events/:event_name", get(wait_event))
+        .route("/internal/events/*event_name", get(wait_event))
         .route("/internal/workers", post(register_worker))
         .route("/internal/workers/:worker_id", delete(unregister_worker))
         .route("/admin/pause/:workflow", post(pause_workflow))
@@ -142,15 +142,21 @@ struct PublishRequest {
     correlation_id: Option<String>,
 }
 
+#[derive(Serialize)]
+struct PublishResponse {
+    event_id: RunId,
+}
+
 async fn publish(
     State(orch): State<Arc<Orchestrator>>,
     Path(event): Path<String>,
     Json(req): Json<PublishRequest>,
-) -> Result<StatusCode, ApiWrap<WorkflowError>> {
-    orch.publish_correlated(&event, req.correlation_id.as_deref(), req.payload)
+) -> Result<Json<PublishResponse>, ApiWrap<WorkflowError>> {
+    let event_id = orch
+        .publish_correlated(&event, req.correlation_id.as_deref(), req.payload)
         .await
         .map_err(ApiWrap)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(PublishResponse { event_id }))
 }
 
 #[derive(Deserialize)]
@@ -291,6 +297,7 @@ async fn get_run(
 #[derive(Deserialize)]
 struct ListRunsQuery {
     workflow: Option<String>,
+    event_id: Option<String>,
     limit: Option<u32>,
 }
 
@@ -298,8 +305,20 @@ async fn list_runs(
     State(orch): State<Arc<Orchestrator>>,
     Query(q): Query<ListRunsQuery>,
 ) -> ApiResult<workflow_engine::Paginated<workflow_engine::RunSnapshot>> {
+    let event_id = q
+        .event_id
+        .as_deref()
+        .map(RunId::from_str)
+        .transpose()
+        .map_err(|_| {
+            ApiWrap(WorkflowError::InvalidInput {
+                workflow: "*".to_string(),
+                reason: "invalid event_id format".to_string(),
+            })
+        })?;
     let filter = RunFilter {
         workflow: q.workflow,
+        event_id,
         limit: q.limit,
         ..Default::default()
     };
@@ -382,11 +401,21 @@ async fn health(State(orch): State<Arc<Orchestrator>>) -> Json<HealthResponse> {
 // ── Worker registration ───────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
+struct SubscriptionEntry {
+    event: String,
+    workflow: String,
+}
+
+#[derive(Deserialize)]
 struct RegisterWorkerRequest {
     /// Stable identifier for this worker process (e.g. hostname + PID).
     worker_id: String,
     /// Names of the workflows this worker can execute.
     workflows: Vec<String>,
+    /// Event → workflow bindings this worker declares.
+    /// Each entry subscribes `workflow` to fire whenever `event` is published.
+    #[serde(default)]
+    subscriptions: Vec<SubscriptionEntry>,
 }
 
 #[derive(Serialize)]
@@ -404,18 +433,32 @@ async fn register_worker(
 ) -> Result<Json<RegisterWorkerResponse>, ApiWrap<WorkflowError>> {
     let names = req.workflows.clone();
     hub.register_worker(req.worker_id, req.workflows, &registry);
+    for sub in &req.subscriptions {
+        registry.subscribe_remote(&sub.event, &sub.workflow);
+    }
     tracing::info!(workflows = ?names, "worker registered workflows");
     Ok(Json(RegisterWorkerResponse { registered: names }))
 }
 
 /// Called by a worker on graceful shutdown to deregister its workflows.
-/// If no other worker covers a workflow, it is removed from the registry.
+/// If no other worker covers a workflow, it is removed from the registry
+/// and its event subscriptions are cleaned up.
 async fn unregister_worker(
     State(hub): State<Arc<RemoteHub>>,
     State(registry): State<Registry>,
     Path(worker_id): Path<String>,
 ) -> StatusCode {
+    // Collect the workflow names this worker owns before the hub removes them,
+    // so we can clean up their subscriptions afterward.
+    let owned = hub.workflows_for_worker(&worker_id);
     hub.unregister_worker(&worker_id, &registry);
+    // Remove subscriptions only for workflows that are now fully unregistered
+    // (i.e. no other worker still covers them).
+    for name in owned {
+        if registry.get(&name).is_none() {
+            registry.unsubscribe_remote(&name);
+        }
+    }
     StatusCode::NO_CONTENT
 }
 

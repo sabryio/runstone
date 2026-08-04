@@ -23,6 +23,7 @@ pub trait StateStore: RunReader {
         id: RunId,
         workflow: &str,
         input: serde_json::Value,
+        event_id: Option<RunId>,
     ) -> Result<(), WorkflowError>;
 
     async fn record_step(&self, record: StepRecord) -> Result<(), WorkflowError>;

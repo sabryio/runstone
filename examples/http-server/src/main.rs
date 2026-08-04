@@ -9,8 +9,8 @@ use workflow_engine::{
 async fn main() {
     tracing_subscriber::fmt::init();
 
-    // Empty registry — workflows are registered dynamically when TypeScript
-    // (or any language) workers connect via POST /internal/workers.
+    // Empty registry — workflows and event subscriptions are registered
+    // dynamically when TypeScript workers connect via POST /internal/workers.
     let registry = Registry::new();
     let remote_hub = RemoteHub::new();
 

@@ -1,5 +1,5 @@
 export { createWorkflowClient } from "./client.js";
-export type { WorkflowClient, RunHandle, RunQuery } from "./client.js";
+export type { WorkflowClient, RunHandle, EventHandle, RunQuery } from "./client.js";
 export { defineWorkflow, defineEvent } from "./workflow.js";
 export type { WorkflowDefinition, EventDefinition, Context, RetryPolicy } from "./workflow.js";
 export { WorkflowClientError, NonRetryableError } from "./errors.js";

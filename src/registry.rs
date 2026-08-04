@@ -65,6 +65,34 @@ impl Registry {
         self
     }
 
+    /// Dynamically subscribes a remote workflow to an event using the identity
+    /// map — the event payload is passed directly as the workflow's input.
+    /// Idempotent: if the subscription already exists it is not duplicated.
+    /// Called when a TypeScript worker registers and declares its event bindings.
+    pub fn subscribe_remote(&self, event: &str, workflow: &str) {
+        let mut subs = self.subscriptions.write().unwrap();
+        let entries = subs.entry(event.to_string()).or_default();
+        // Idempotent: skip if this workflow is already subscribed to this event.
+        if entries.iter().any(|s| s.workflow == workflow) {
+            return;
+        }
+        entries.push(Subscription {
+            workflow: workflow.to_string(),
+            map: |payload| payload,
+        });
+    }
+
+    /// Removes all dynamic subscriptions that target `workflow`.
+    /// Called when the last worker covering that workflow disconnects.
+    pub fn unsubscribe_remote(&self, workflow: &str) {
+        let mut subs = self.subscriptions.write().unwrap();
+        for entries in subs.values_mut() {
+            entries.retain(|s| s.workflow != workflow);
+        }
+        // Drop empty event buckets so subscribers_for returns clean results.
+        subs.retain(|_, entries| !entries.is_empty());
+    }
+
     pub fn get(&self, name: &str) -> Option<Arc<dyn ErasedWorkflow>> {
         self.workflows.read().unwrap().get(name).cloned()
     }

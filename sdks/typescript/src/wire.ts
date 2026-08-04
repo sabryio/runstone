@@ -15,6 +15,8 @@ export interface RunSnapshot {
   workflow: string;
   status: RunStatus;
   input: unknown;
+  /** Present only on event-triggered runs. */
+  event_id?: RunId;
   created_at: string;
   updated_at: string;
 }
@@ -44,6 +46,17 @@ export interface ApiErrorBody {
 export interface StepWriteRequest {
   name: string;
   result: { ok: unknown } | { err: string };
+}
+
+/** Response from POST /publish/:event */
+export interface PublishResponse {
+  event_id: RunId;
+}
+
+/** Single event → workflow binding sent during worker registration. */
+export interface SubscriptionEntry {
+  event: string;
+  workflow: string;
 }
 
 /** Response from GET /internal/events/:name */
