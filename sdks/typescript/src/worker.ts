@@ -1,5 +1,5 @@
-import type { WorkflowDefinition, Context as WorkflowContext } from "./workflow.js";
-import type { StepRecord, StepWriteRequest } from "./wire.js";
+import type { WorkflowDefinition, Context as WorkflowContext, EventDefinition } from "./workflow.js";
+import type { StepRecord, StepWriteRequest, WaitEventResponse } from "./wire.js";
 
 interface LeaseResponse {
   run_id: string;
@@ -82,8 +82,26 @@ function makeContext(
       await new Promise((r) => setTimeout(r, ms));
     },
 
-    async waitForEvent<T>(): Promise<T> {
-      throw new Error("waitForEvent is not implemented in the TS worker runtime yet");
+    async waitForEvent<T>(
+      event: EventDefinition<T>,
+      opts?: { correlationId?: string; timeoutMs?: number },
+    ): Promise<T> {
+      const correlationId = opts?.correlationId ?? runId;
+      const timeoutMs = opts?.timeoutMs ?? 25_000;
+      const url = `${baseUrl}/internal/events/${encodeURIComponent(event.name)}` +
+        `?correlation_id=${encodeURIComponent(correlationId)}&timeout_ms=${timeoutMs}`;
+      const res = await fetch(url);
+      if (res.status === 204) {
+        throw new Error(
+          `waitForEvent timed out after ${timeoutMs}ms waiting for '${event.name}' ` +
+          `(correlation_id: '${correlationId}')`,
+        );
+      }
+      if (!res.ok) {
+        throw new Error(`waitForEvent failed: ${res.status} ${await res.text()}`);
+      }
+      const body = (await res.json()) as WaitEventResponse;
+      return event.schema.parse(body.payload) as T;
     },
 
     log(message: string): void {

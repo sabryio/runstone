@@ -62,7 +62,8 @@ impl Context {
         // must NOT short-circuit here — if it did, retry()/requeue_dead_letter()
         // could never actually re-run a previously-failed step.
         if let Some(Ok(json)) = self.store.get_step_result(self.run_id, name).await? {
-            return serde_json::from_value(json).map_err(|e| WorkflowError::Internal(e.to_string()));
+            return serde_json::from_value(json)
+                .map_err(|e| WorkflowError::Internal(e.to_string()));
         }
 
         let outcome = f().await;
@@ -71,7 +72,8 @@ impl Context {
                 run_id: self.run_id,
                 name: name.to_string(),
                 attempt: 1,
-                result: Ok(serde_json::to_value(value).map_err(|e| WorkflowError::Internal(e.to_string()))?),
+                result: Ok(serde_json::to_value(value)
+                    .map_err(|e| WorkflowError::Internal(e.to_string()))?),
                 recorded_at: Utc::now(),
             },
             Err(e) => StepRecord {
@@ -94,30 +96,16 @@ impl Context {
         Ok(())
     }
 
-    /// Suspends until a matching event arrives or the timeout elapses.
-    pub async fn wait_for_event<E: Event>(
-        &self,
-        timeout: Duration,
-    ) -> Result<E, WorkflowError> {
-        let mut stream = self.subscriber.subscribe(E::NAME).await?;
-        match tokio::time::timeout(timeout, stream.next()).await {
-            Ok(Some(payload)) => {
-                serde_json::from_value(payload).map_err(|e| WorkflowError::Internal(e.to_string()))
-            }
-            Ok(None) => Err(WorkflowError::Internal(format!(
-                "event stream '{}' closed",
-                E::NAME
-            ))),
-            Err(_) => Err(WorkflowError::timeout(E::NAME, timeout)),
-        }
-    }
-
     /// Runs several steps concurrently. `FailFast` returns the first error as
     /// soon as it arrives and drops the still-pending futures — for a future
     /// mid-`.await` (e.g. blocked inside ctx.step), dropping it actually halts
     /// that work; this is real cancellation, not just an ignored later result.
     /// `CollectAll` always waits for every future and returns every outcome.
-    pub async fn parallel<T, Fut, I>(&self, futs: I, policy: JoinPolicy) -> Result<Vec<T>, WorkflowError>
+    pub async fn parallel<T, Fut, I>(
+        &self,
+        futs: I,
+        policy: JoinPolicy,
+    ) -> Result<Vec<T>, WorkflowError>
     where
         Fut: Future<Output = Result<T, WorkflowError>>,
         I: IntoIterator<Item = Fut>,
@@ -149,7 +137,8 @@ impl Context {
         In: Serialize,
         Out: DeserializeOwned,
     {
-        let input = serde_json::to_value(input).map_err(|e| WorkflowError::Internal(e.to_string()))?;
+        let input =
+            serde_json::to_value(input).map_err(|e| WorkflowError::Internal(e.to_string()))?;
         let output = self.invoker.call(workflow, input).await?;
         serde_json::from_value(output).map_err(|e| WorkflowError::Internal(e.to_string()))
     }
@@ -158,16 +147,54 @@ impl Context {
     where
         In: Serialize,
     {
-        let input = serde_json::to_value(input).map_err(|e| WorkflowError::Internal(e.to_string()))?;
+        let input =
+            serde_json::to_value(input).map_err(|e| WorkflowError::Internal(e.to_string()))?;
         self.invoker.spawn(workflow, input).await
     }
 
     pub async fn publish<E: Event>(&self, event: E) -> Result<(), WorkflowError> {
-        let payload = serde_json::to_value(&event).map_err(|e| WorkflowError::Internal(e.to_string()))?;
-        self.publisher.publish(E::NAME, payload).await
+        let payload =
+            serde_json::to_value(&event).map_err(|e| WorkflowError::Internal(e.to_string()))?;
+        self.publisher.publish(E::NAME, None, payload).await
+    }
+
+    /// Publish an event scoped to a specific `correlation_id`. Only
+    /// `wait_for_event` calls subscribing with the same ID will receive it.
+    pub async fn publish_correlated<E: Event>(
+        &self,
+        correlation_id: &str,
+        event: E,
+    ) -> Result<(), WorkflowError> {
+        let payload =
+            serde_json::to_value(&event).map_err(|e| WorkflowError::Internal(e.to_string()))?;
+        self.publisher
+            .publish(E::NAME, Some(correlation_id), payload)
+            .await
     }
 
     pub fn log(&self, msg: &str) {
         tracing::info!(run_id = %self.run_id, "{msg}");
+    }
+
+    /// Suspends until a matching event arrives or the timeout elapses.
+    /// `correlation_id` scopes delivery — only events published with the same
+    /// ID are received. Pass `None` to receive the next broadcast event of
+    /// that name regardless of correlation.
+    pub async fn wait_for_event<E: Event>(
+        &self,
+        correlation_id: Option<&str>,
+        timeout: Duration,
+    ) -> Result<E, WorkflowError> {
+        let mut stream = self.subscriber.subscribe(E::NAME, correlation_id).await?;
+        match tokio::time::timeout(timeout, stream.next()).await {
+            Ok(Some(payload)) => {
+                serde_json::from_value(payload).map_err(|e| WorkflowError::Internal(e.to_string()))
+            }
+            Ok(None) => Err(WorkflowError::Internal(format!(
+                "event stream '{}' closed unexpectedly",
+                E::NAME
+            ))),
+            Err(_elapsed) => Err(WorkflowError::timeout(E::NAME, timeout)),
+        }
     }
 }

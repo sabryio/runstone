@@ -8,7 +8,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use workflow_engine::{
-    AdminClient, Orchestrator, Registry, RemoteHub, RunFilter, RunId, WorkflowError,
+    AdminClient, EventSubscriber, Orchestrator, Registry, RemoteHub, RunFilter, RunId,
+    WorkflowError,
 };
 
 #[derive(Clone)]
@@ -16,6 +17,7 @@ pub struct AppState {
     pub orchestrator: Arc<Orchestrator>,
     pub remote: Arc<RemoteHub>,
     pub registry: Registry,
+    pub event_bus: Arc<dyn EventSubscriber>,
 }
 
 impl FromRef<AppState> for Arc<Orchestrator> {
@@ -36,15 +38,23 @@ impl FromRef<AppState> for Registry {
     }
 }
 
+impl FromRef<AppState> for Arc<dyn EventSubscriber> {
+    fn from_ref(state: &AppState) -> Self {
+        state.event_bus.clone()
+    }
+}
+
 pub fn router(
     orchestrator: Arc<Orchestrator>,
     remote: Arc<RemoteHub>,
     registry: Registry,
+    event_bus: Arc<dyn EventSubscriber>,
 ) -> Router {
     let state = AppState {
         orchestrator,
         remote,
         registry,
+        event_bus,
     };
     Router::new()
         .route("/trigger/:workflow", post(trigger))
@@ -60,6 +70,7 @@ pub fn router(
         .route("/metrics", get(metrics))
         .route("/internal/lease/:workflow", get(lease))
         .route("/internal/complete/:run_id", post(complete))
+        .route("/internal/events/:event_name", get(wait_event))
         .route("/internal/workers", post(register_worker))
         .route("/internal/workers/:worker_id", delete(unregister_worker))
         .route("/admin/pause/:workflow", post(pause_workflow))
@@ -128,6 +139,7 @@ async fn trigger(
 #[derive(Deserialize)]
 struct PublishRequest {
     payload: serde_json::Value,
+    correlation_id: Option<String>,
 }
 
 async fn publish(
@@ -135,7 +147,9 @@ async fn publish(
     Path(event): Path<String>,
     Json(req): Json<PublishRequest>,
 ) -> Result<StatusCode, ApiWrap<WorkflowError>> {
-    orch.publish(&event, req.payload).await.map_err(ApiWrap)?;
+    orch.publish_correlated(&event, req.correlation_id.as_deref(), req.payload)
+        .await
+        .map_err(ApiWrap)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -403,6 +417,39 @@ async fn unregister_worker(
 ) -> StatusCode {
     hub.unregister_worker(&worker_id, &registry);
     StatusCode::NO_CONTENT
+}
+
+// ── Event long-poll (waitForEvent) ───────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct WaitEventQuery {
+    correlation_id: String,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct WaitEventResponse {
+    payload: serde_json::Value,
+}
+
+/// Long-polls until an event matching `event_name` and `correlation_id` arrives,
+/// or the timeout elapses. Returns 200 + payload on arrival, 204 on timeout.
+/// Used by TypeScript workers to implement `ctx.waitForEvent`.
+async fn wait_event(
+    State(bus): State<Arc<dyn EventSubscriber>>,
+    Path(event_name): Path<String>,
+    Query(q): Query<WaitEventQuery>,
+) -> Result<Response, ApiWrap<WorkflowError>> {
+    use futures::StreamExt as _;
+    let timeout = Duration::from_millis(q.timeout_ms.unwrap_or(25_000));
+    let mut stream = bus
+        .subscribe(&event_name, Some(&q.correlation_id))
+        .await
+        .map_err(ApiWrap)?;
+    match tokio::time::timeout(timeout, stream.next()).await {
+        Ok(Some(payload)) => Ok(Json(WaitEventResponse { payload }).into_response()),
+        _ => Ok(StatusCode::NO_CONTENT.into_response()),
+    }
 }
 
 fn parse_run_id(raw: &str) -> Result<RunId, ApiWrap<WorkflowError>> {

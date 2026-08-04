@@ -28,9 +28,13 @@ worker) available today.
 - **Admin operations** — pause/resume a workflow, drain the engine for
   graceful shutdown, inspect and requeue dead-lettered (failed) runs.
 - **Remote/TS-executed workflows** — a workflow can have *no* Rust handler at
-  all: `RemoteWorkflow` delegates execution to an external worker (the
-  TypeScript worker runtime included in this repo) via long-poll lease/complete.
-- **In-process test harness** — `testing::test_client` gives you a full
+  all: workers register dynamically on connect via `POST /internal/workers` and
+  the engine routes runs to them automatically via long-poll lease/complete.
+- **TS step checkpointing** — `ctx.step()` in the TypeScript worker persists
+  results to the server; worker restarts resume from the last checkpointed step.
+- **`ctx.waitForEvent`** — mid-workflow event suspension with correlation ID
+  scoping; publish with `correlation_id` to route events to the right waiter.
+- **In-process test harness** — `orchestrator::test::test_client` gives you a full
   `Orchestrator` backed by a virtual clock (`advance_time` fast-forwards
   `ctx.sleep` instantly) plus `assert_step_ran` / `mock_step`.
 
@@ -101,13 +105,13 @@ workflow-engine/
 ├── src/                          # Core workflow-engine library
 │   ├── lib.rs                    # Public API exports
 │   ├── workflow.rs               # Workflow trait, ErasedWorkflow
-│   ├── context.rs                # Context API for step execution
+│   ├── context.rs                # Context API (step, sleep, waitForEvent, publish)
 │   ├── orchestrator.rs           # Orchestrator + test utilities
-│   ├── registry.rs               # Registry for workflow registration
+│   ├── registry.rs               # Dynamic workflow registration
 │   ├── admin.rs                  # AdminClient for pause/resume/drain
-│   ├── remote.rs                 # RemoteHub for TS worker coordination
+│   ├── remote.rs                 # RemoteHub for worker coordination
 │   ├── remote_workflow.rs        # RemoteWorkflow implementation
-│   ├── ports.rs                  # Trait definitions (StateStore, Clock, etc.)
+│   ├── ports.rs                  # Trait definitions (StateStore, Clock, EventPublisher, etc.)
 │   ├── memory.rs                 # Built-in MemoryStateStore, MemoryEventBus, TestClock
 │   ├── error.rs                  # WorkflowError types
 │   ├── run.rs                    # RunStatus, RunSnapshot, etc.
@@ -116,20 +120,19 @@ workflow-engine/
 │   └── http-server/              # HTTP API example (optional)
 │       ├── src/
 │       │   ├── main.rs           # Axum server on :8080
-│       │   ├── routes.rs         # All HTTP endpoints
-│       │   └── workflows/        # Example: OnboardUser, FlakyTask
+│       │   └── routes.rs         # All HTTP endpoints
 │       └── Cargo.toml
 ├── migrations/                   # Reserved for Postgres adapter (empty)
 └── sdks/typescript/
     ├── src/
-    │   ├── workflow.ts           # defineWorkflow, defineEvent, Context
+    │   ├── workflow.ts           # defineWorkflow, defineEvent, Context interface
     │   ├── client.ts             # createWorkflowClient
-    │   ├── worker.ts             # createWorker (lease/execute loop)
+    │   ├── worker.ts             # createWorker (register, lease, checkpoint, complete)
     │   ├── wire.ts               # JSON types matching Rust API
     │   └── errors.ts             # WorkflowClientError, NonRetryableError
     └── examples/
-        ├── trigger.ts            # Client usage
-        └── worker-demo.ts        # Full TS worker
+        ├── trigger.ts            # Client-only usage
+        └── worker-demo.ts        # Full worker with checkpointing
 ```
 
 ## How It Works
@@ -146,7 +149,10 @@ worker.start()
 client.trigger(sendInvoice)
                           →  engine creates run, enqueues to worker
   GET /internal/lease/…   ←  leases the run
+  GET /runs/:id/history   →  pre-fetch step cache (checkpointing)
   executes handler
+    ctx.step()            →  POST /runs/:id/steps  (checkpoint each step)
+    ctx.waitForEvent()    →  GET /internal/events/:name?correlation_id=…
   POST /internal/complete →  engine marks run completed
 
 worker.stop()
@@ -240,16 +246,31 @@ Rust code needed to add new workflows:
 import { createWorkflowClient, createWorker, defineWorkflow } from "@workflow-engine/client";
 import { z } from "zod";
 
+const paymentReceived = defineEvent(
+  "payment.received",
+  z.object({ invoice_id: z.string(), transaction_id: z.string() }),
+);
+
 const sendInvoice = defineWorkflow({
   name: "send_invoice",
   input: z.object({ customer: z.string(), amount: z.number() }),
   output: z.object({ invoice_id: z.string(), sent_to: z.string() }),
   handler: async (ctx, input) => {
     ctx.log(`invoicing ${input.customer} for ${input.amount}`);
+
+    // Steps are checkpointed — worker restarts resume here, not from the top
     const invoiceId = await ctx.step("create-invoice", async () => `inv_${Date.now()}`);
     await ctx.step("send-email", async () => {
       ctx.log(`emailing invoice ${invoiceId} to ${input.customer}`);
     });
+
+    // Suspend until payment arrives — correlation_id scopes it to this run
+    const paid = await ctx.waitForEvent(paymentReceived, {
+      correlationId: invoiceId,
+      timeoutMs: 60_000,
+    });
+    ctx.log(`payment confirmed: ${paid.transaction_id}`);
+
     return { invoice_id: invoiceId, sent_to: input.customer };
   },
 });
@@ -261,7 +282,13 @@ await worker.start();
 // Client triggers — fully typed, no stubs, no throwing placeholders
 const client = createWorkflowClient({ url: "http://localhost:8080" });
 const run = await client.trigger(sendInvoice, { customer: "Acme Pharmacy", amount: 249.5 });
-const result = await run.wait({ timeoutMs: 10_000 });
+
+// Later, publish the correlated event to resume the suspended workflow
+await client.publish(paymentReceived, { invoice_id: "inv_...", transaction_id: "txn_456" }, {
+  correlationId: "inv_...",
+});
+
+const result = await run.wait({ timeoutMs: 70_000 });
 // result: { invoice_id: "inv_...", sent_to: "Acme Pharmacy" }
 
 await worker.stop(); // unregisters from engine
@@ -301,21 +328,20 @@ All routes are defined in `examples/http-server/src/routes.rs`:
 |---|---|---|
 | POST | `/trigger/:workflow` | Trigger a run (`idempotency_key` optional in body) |
 | POST | `/schedule/:workflow` | Trigger at a future `at` timestamp |
-| POST | `/publish/:event` | Publish an event; fans out to subscribed workflows |
+| POST | `/publish/:event` | Publish an event (`correlation_id` optional, fans out to subscribed workflows) |
 | GET | `/runs` | List runs (`?workflow=&limit=`) |
 | GET | `/runs/:id` | Run status + output/error |
 | GET | `/runs/:id/history` | Step-by-step execution trace |
+| POST | `/runs/:id/steps` | Checkpoint a step result from a remote worker |
 | POST | `/runs/:id/cancel` | Abort a running run |
 | POST | `/runs/:id/retry` | Re-run from the last checkpointed step |
 | GET | `/health` | Engine status + registered workflow names |
 | GET | `/metrics` | Run counts by status |
+| POST | `/internal/workers` | Register worker + announce workflow names |
+| DELETE | `/internal/workers/:id` | Unregister worker on graceful shutdown |
 | GET | `/internal/lease/:workflow` | Long-poll for the next pending remote-workflow run |
-| POST | `/internal/complete/:run_id` | Post a remote worker's result back (`{"ok":{"output":...}}` \| `{"err":{"error":...}}`) |
-| POST | `/admin/pause/:workflow` | Reject new triggers for a workflow |
-| POST | `/admin/resume/:workflow` | Undo pause |
-| POST | `/admin/drain` | Reject all new triggers, wait for in-flight runs (`{"timeout_ms": N}`) |
-| GET | `/admin/dead-letters/:workflow` | List failed runs for a workflow |
-| POST | `/admin/dead-letters/:id/requeue` | Retry a dead-lettered run |
+| POST | `/internal/complete/:run_id` | Post a remote worker's result back |
+| GET | `/internal/events/:name` | Long-poll for a correlated event (`?correlation_id=&timeout_ms=`) |
 
 ## Testing
 
@@ -334,13 +360,11 @@ results for testing retry/failure scenarios.
   restarting the process loses all run state. `migrations/` is reserved for
   a future Postgres adapter but is currently empty. For production persistence,
   implement the `StateStore` trait with your own database adapter.
-- **TS step checkpointing**: the `Context` passed into a TS worker's
-  `handler` does not persist step results through the server's `StateStore`
-  — `ctx.step` runs the function inline. A worker restart mid-run re-executes
-  from the top rather than resuming from a cached step. Rust-native workflows
-  don't have this limitation.
-- **`ctx.waitForEvent`** in the TS worker runtime is not implemented yet
-  (throws if called).
+- **`ctx.sleep()` persistence**: TS worker sleep is in-process only. A worker
+  restart mid-sleep re-executes from the start of the sleep rather than resuming.
+- **`ctx.waitForEvent` ordering**: events must be published **after** `waitForEvent`
+  is called — past events are not replayed. Design workflows to set up the wait
+  before triggering the action that produces the event.
 - **`ctx.parallel`'s `FailFast`** cancels pending Rust futures correctly, but
   a `RemoteWorkflow` run cancelled mid-flight does not currently signal the
   TS worker executing it to stop.

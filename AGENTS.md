@@ -228,7 +228,7 @@ All HTTP routes defined in `examples/http-server/src/routes.rs`.
 
 - `POST /trigger/:workflow` - Direct invocation (body: `{"input": {...}, "idempotency_key": "optional"}`)
 - `POST /schedule/:workflow` - Schedule for future execution (body: `{"input": {...}, "at": "ISO8601"}`)
-- `POST /publish/:event` - Event fan-out to subscribed workflows
+- `POST /publish/:event` - Publish an event (body: `{"payload": {...}, "correlation_id": "optional"}`)
 
 ### Run Management
 
@@ -253,6 +253,7 @@ All HTTP routes defined in `examples/http-server/src/routes.rs`.
 - `DELETE /internal/workers/:worker_id` - Unregister worker on graceful shutdown
 - `GET /internal/lease/:workflow` - Long-poll for next pending run
 - `POST /internal/complete/:run_id` - Post worker result (body: `{"ok": {"output": ...}}` or `{"err": {"error": ...}}`)
+- `GET /internal/events/:name` - Long-poll for a correlated event (query: `?correlation_id=<id>&timeout_ms=<ms>`; returns `200 {payload}` or `204` on timeout)
 
 ### Monitoring
 
@@ -402,13 +403,22 @@ Only depend on trait abstractions defined in `src/ports.rs`.
 
 **Action**: Do not change this pin without testing all workflow ID generation.
 
-### 5. ctx.waitForEvent Not Implemented in TS
+### 5. ctx.waitForEvent Ordering Constraint
 
-**Issue**: Calling `ctx.waitForEvent()` in TypeScript worker handler throws error.
+**Behaviour**: `ctx.waitForEvent` long-polls the server for an event matching `correlation_id`. It only receives events published **after** the call is made — past events are not replayed.
 
-**Workaround**: Use event subscriptions at workflow level instead of mid-execution waiting.
+**Pattern**: set up the wait before triggering the external action that produces the event:
 
-**Status**: Planned feature, not implemented yet.
+```typescript
+// ✅ Correct — wait first, then trigger the action
+const paid = await ctx.waitForEvent(paymentReceived, { correlationId: invoiceId });
+
+// ❌ Wrong — event may arrive before wait is established
+await sendPaymentRequest(invoiceId);
+const paid = await ctx.waitForEvent(paymentReceived, { correlationId: invoiceId });
+```
+
+**Default correlation ID**: `run_id` is used when no `correlationId` is specified.
 
 ## Dependencies
 
@@ -453,7 +463,7 @@ Security is application-specific - the engine itself just orchestrates workflows
 
 - **Concurrency limits**: Set via `WorkflowConfig` per workflow
 - **Retry backoff**: Configurable per workflow (fixed or exponential)
-- **Step checkpointing**: Rust workflows checkpoint every step; TS workers currently don't
+- **Step checkpointing**: TS `ctx.step()` persists to server; worker restarts resume from last checkpoint
 - **Event fan-out**: All subscribed workflows triggered immediately on event publish
 - **Memory usage**: `MemoryStateStore` keeps all run history in RAM until process restart
 
@@ -508,7 +518,6 @@ Before merging:
 
 - **Postgres adapter**: Persistent `StateStore`, migrations in `migrations/`
 - **ctx.sleep() persistence**: TS worker sleep is in-process only; restart re-executes from the beginning of the sleep
-- **ctx.waitForEvent**: Mid-workflow event waiting in TypeScript workers
 - **Remote workflow cancellation signal**: Notify TS workers of cancelled runs
 - **Authentication/authorization**: Secure API and worker registration endpoints
 - **Observability**: Metrics, distributed tracing

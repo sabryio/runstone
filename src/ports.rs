@@ -37,10 +37,7 @@ pub trait StateStore: RunReader {
     async fn set_status(&self, id: RunId, status: RunStatus) -> Result<(), WorkflowError>;
 
     /// Idempotency support: returns the existing RunId if this key was seen before.
-    async fn find_by_idempotency_key(
-        &self,
-        key: &str,
-    ) -> Result<Option<RunId>, WorkflowError>;
+    async fn find_by_idempotency_key(&self, key: &str) -> Result<Option<RunId>, WorkflowError>;
 
     async fn put_idempotency_key(&self, key: &str, run: RunId) -> Result<(), WorkflowError>;
 }
@@ -65,10 +62,24 @@ impl Clock for RealClock {
 /// other half of what would otherwise be one fat EventBus trait.
 #[async_trait]
 pub trait EventPublisher: Send + Sync {
-    async fn publish(&self, name: &str, payload: serde_json::Value) -> Result<(), WorkflowError>;
+    /// Publish an event. `correlation_id` scopes delivery to waiters that
+    /// requested that exact ID. `None` broadcasts to all subscribers (fan-out).
+    async fn publish(
+        &self,
+        name: &str,
+        correlation_id: Option<&str>,
+        payload: serde_json::Value,
+    ) -> Result<(), WorkflowError>;
 }
 
 #[async_trait]
 pub trait EventSubscriber: Send + Sync {
-    async fn subscribe(&self, name: &str) -> Result<BoxStream<'static, serde_json::Value>, WorkflowError>;
+    /// Subscribe to events named `name`. `correlation_id: Some(id)` filters
+    /// the stream to only events published with that exact ID.
+    /// `correlation_id: None` receives all events for that name (fan-out).
+    async fn subscribe(
+        &self,
+        name: &str,
+        correlation_id: Option<&str>,
+    ) -> Result<BoxStream<'static, serde_json::Value>, WorkflowError>;
 }

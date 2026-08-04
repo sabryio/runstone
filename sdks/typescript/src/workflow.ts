@@ -62,6 +62,17 @@ export function defineEvent<T>(name: string, schema: ZodType<T>): EventDefinitio
 export interface Context {
   step<T>(name: string, fn: () => Promise<T>): Promise<T>;
   sleep(name: string, ms: number): Promise<void>;
-  waitForEvent<T>(event: EventDefinition<T>, opts?: { timeoutMs?: number }): Promise<T>;
+  /**
+   * Suspends until an event matching `event.name` and `correlationId` arrives,
+   * or `timeoutMs` elapses (default 25s). The server filters the broadcast stream
+   * by correlation ID — only the event intended for this waiter is delivered.
+   *
+   * IMPORTANT: the event must be published AFTER waitForEvent is called.
+   * Events published before the call are not replayed — the call will time out.
+   */
+  waitForEvent<T>(
+    event: EventDefinition<T>,
+    opts?: { correlationId?: string; timeoutMs?: number },
+  ): Promise<T>;
   log(message: string): void;
 }

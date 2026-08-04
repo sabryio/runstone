@@ -11,15 +11,16 @@ async fn main() {
 
     // Empty registry — workflows are registered dynamically when TypeScript
     // (or any language) workers connect via POST /internal/workers.
-    // No Rust workflow code or server restarts needed to add new workflows.
     let registry = Registry::new();
     let remote_hub = RemoteHub::new();
 
     let store = MemoryStateStore::new();
     let bus = MemoryEventBus::new();
-    let orchestrator = Orchestrator::new(registry.clone(), store, bus.clone(), bus);
+    // bus is passed to both the Orchestrator (for publish) and the router
+    // (so the wait_event handler can subscribe directly to the same bus).
+    let orchestrator = Orchestrator::new(registry.clone(), store, bus.clone(), bus.clone());
 
-    let app = routes::router(orchestrator, remote_hub, registry);
+    let app = routes::router(orchestrator, remote_hub, registry, bus);
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await.unwrap();
     tracing::info!("workflow-engine listening on :8080");
     axum::serve(listener, app).await.unwrap();

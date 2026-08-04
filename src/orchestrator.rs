@@ -173,7 +173,19 @@ impl Orchestrator {
         name: &str,
         payload: serde_json::Value,
     ) -> Result<(), WorkflowError> {
-        self.publisher.publish(name, payload.clone()).await?;
+        self.publish_correlated(name, None, payload).await
+    }
+
+    pub async fn publish_correlated(
+        &self,
+        name: &str,
+        correlation_id: Option<&str>,
+        payload: serde_json::Value,
+    ) -> Result<(), WorkflowError> {
+        self.publisher
+            .publish(name, correlation_id, payload.clone())
+            .await?;
+        // Fan-out subscriptions always broadcast without correlation
         for sub in self.registry.subscribers_for(name) {
             let input = (sub.map)(payload.clone());
             if let Err(e) = self.trigger(&sub.workflow, input).await {

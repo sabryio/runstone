@@ -46,6 +46,11 @@ export interface StepWriteRequest {
   result: { ok: unknown } | { err: string };
 }
 
+/** Response from GET /internal/events/:name */
+export interface WaitEventResponse {
+  payload: unknown;
+}
+
 export function isTerminal(status: RunStatus): boolean {
   return status.state === "completed" || status.state === "failed" || status.state === "cancelled";
 }
