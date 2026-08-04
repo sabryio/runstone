@@ -35,7 +35,32 @@ workflow-engine/
 │       ├── remote.rs             # RemoteHub
 │       └── remote_workflow.rs    # RemoteWorkflow
 └── examples/
-    └── http-server/              # HTTP API example (optional)
+    └── http-server/              # HTTP API example (optional) — Clean Architecture
+        ├── src/
+        │   ├── bootstrap/        # Configuration & logging initialization
+        │   │   ├── config.rs     # Config struct (host, port, log_level)
+        │   │   ├── env.rs        # Environment defaults
+        │   │   └── logging.rs    # Tracing subscriber setup
+        │   ├── composition/      # Dependency wiring
+        │   │   ├── app_state.rs  # AppState + FromRef impls
+        │   │   └── builder.rs    # Dependency graph construction
+        │   ├── dto/              # Data Transfer Objects (HTTP contracts)
+        │   │   ├── error.rs      # ApiError, ApiWrap, error responses
+        │   │   ├── workflow.rs   # Trigger/Schedule/Publish DTOs
+        │   │   ├── run.rs        # Run management DTOs
+        │   │   ├── worker.rs     # Worker registration DTOs
+        │   │   ├── admin.rs      # Admin operation DTOs
+        │   │   └── realtime.rs   # Realtime/SSE DTOs
+        │   ├── handlers/         # HTTP request handlers (transport layer)
+        │   │   ├── workflow.rs   # trigger, schedule, publish
+        │   │   ├── run.rs        # get_run, list_runs, history, write_step, cancel, retry
+        │   │   ├── worker.rs     # register_worker, unregister_worker, lease, complete
+        │   │   ├── admin.rs      # pause, resume, drain, dead_letters
+        │   │   ├── health.rs     # health, metrics
+        │   │   ├── event.rs      # wait_event (long-poll)
+        │   │   └── realtime.rs   # subscribe_channel, realtime_publish
+        │   ├── server.rs         # Router assembly (pure function: AppState → Router)
+        │   └── main.rs           # Entry point (bootstrap → composition → server → TCP)
 ```
 
 **Key Point**: The core `workflow-engine` library has NO HTTP dependencies. HTTP is just one example of how to expose the engine. You can embed the orchestrator directly in your application, or build adapters for CLI, gRPC, message queues, Lambda, etc.
@@ -50,7 +75,13 @@ Single library crate with Clean Architecture layers:
 - **src/ports/** - Trait abstractions for dependency inversion (StateStore, Clock, EventPublisher, etc.)
 - **src/adapters/** - Infrastructure implementations (memory/, future: postgres/)
 - **src/application/** - Use case orchestration (Orchestrator, Registry, AdminClient, RemoteHub)
-- **examples/http-server/** - HTTP server exposing the engine. Starts with empty registry — workflows register dynamically when workers connect.
+- **examples/http-server/** - HTTP server exposing the engine using Clean Architecture:
+  - **bootstrap/** - Configuration loading, logging setup, environment parsing
+  - **composition/** - Dependency wiring (orchestrator, registry, hub, buses)
+  - **dto/** - HTTP request/response types (API contracts)
+  - **handlers/** - HTTP request handlers grouped by feature area
+  - **server.rs** - Pure router assembly function
+  - **main.rs** - Entry point orchestrating bootstrap → composition → server → TCP
 - **tests/** - Inline in `src/application/orchestrator.rs` under `#[cfg(test)] pub mod test`
 
 **TypeScript SDK** at `sdks/typescript/` - Client + worker runtime, package name `@workflow-engine/client`
@@ -245,7 +276,7 @@ impl Workflow for MyWorkflow {
 
 ## API Surface
 
-All HTTP routes defined in `examples/http-server/src/routes.rs`.
+All HTTP routes defined in `examples/http-server/src/server.rs` (router assembly) with handlers in `src/handlers/` (grouped by feature area).
 
 ### Workflow Execution
 
@@ -392,6 +423,7 @@ Only depend on trait abstractions defined in `src/ports/traits.rs`.
 3. Depend on `workflow-engine` library
 4. Implement your protocol layer (gRPC, CLI commands, message queue consumer, etc.)
 5. `examples/http-server` is just one example - you don't need to modify it
+6. The HTTP server follows Clean Architecture (bootstrap/composition/dto/handlers/server) — you can follow the same pattern or design differently
 
 ## Common Gotchas
 
@@ -480,7 +512,7 @@ In `sdks/typescript/package.json`:
 
 **For HTTP deployments** (using `examples/http-server`):
 
-- **No authentication**: API and worker registration endpoints are unauthenticated. Add auth middleware in `examples/http-server/src/routes.rs` before deploying publicly.
+- **No authentication**: API and worker registration endpoints are unauthenticated. Add auth middleware in `examples/http-server/src/server.rs` before deploying publicly.
 - **No authorization**: Any client can trigger any workflow. Any process can register as a worker.
 - **No input validation beyond type safety**: Workflows receive any JSON matching the input schema. Add business-level validation in handlers.
 - **Long-poll lease duration**: Default 30s. Workers must complete within this window or the run times out.

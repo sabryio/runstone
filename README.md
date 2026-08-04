@@ -54,8 +54,12 @@ Single `workflow-engine` crate containing:
 Key dependencies: `tokio` 1 (full), `serde`/`serde_json`, `thiserror`, `chrono`, `uuid` 1.10 (pinned), `futures`, `async-trait`, `tokio-stream`
 
 **HTTP Example** (`examples/http-server`):
-- Axum 0.7 server exposing the engine over HTTP
-- Starts with empty registry — workflows registered dynamically when workers connect
+- Axum 0.7 server exposing the engine over HTTP using Clean Architecture
+- **bootstrap/** - Config loading & logging setup
+- **composition/** - Dependency graph construction  
+- **dto/** - Type-safe HTTP contracts
+- **handlers/** - Request handlers grouped by feature area (workflow, run, worker, admin, health, event, realtime)
+- **server.rs** - Pure router assembly
 - **Not required** — the core library can be embedded in-process without HTTP
 
 **TypeScript SDK** (`sdks/typescript`, package `@workflow-engine/client`):
@@ -136,11 +140,14 @@ workflow-engine/
 │       ├── remote.rs             # RemoteHub for worker coordination
 │       └── remote_workflow.rs    # RemoteWorkflow implementation
 ├── examples/
-│   └── http-server/              # HTTP API example (optional)
+│   └── http-server/              # HTTP API example (optional) — Clean Architecture
 │       ├── src/
-│       │   ├── main.rs           # Axum server on :8080
-│       │   └── routes.rs         # All HTTP endpoints
-│       └── Cargo.toml
+│       │   ├── bootstrap/        # Configuration & logging initialization
+│       │   ├── composition/      # Dependency wiring
+│       │   ├── dto/              # Data Transfer Objects (HTTP contracts)
+│       │   ├── handlers/         # HTTP request handlers (transport layer)
+│       │   ├── server.rs         # Router assembly
+│       │   └── main.rs           # Entry point
 ├── migrations/                   # Reserved for Postgres adapter (empty)
 └── sdks/typescript/
     ├── src/
@@ -361,6 +368,8 @@ All routes are defined in `examples/http-server/src/routes.rs`:
 | GET | `/internal/lease/:workflow` | Long-poll for the next pending remote-workflow run |
 | POST | `/internal/complete/:run_id` | Post a remote worker's result back |
 | GET | `/internal/events/:name` | Long-poll for a correlated event (`?correlation_id=&timeout_ms=`) |
+
+**Routing**: See `examples/http-server/src/server.rs` for router assembly. Handlers organized by feature area in `src/handlers/` (workflow, run, worker, admin, health, event, realtime).
 
 ## Testing
 
