@@ -36,7 +36,7 @@ const concisenessScore = await ctx.call(scoreConciseness, { prompt, actualOutput
 
 ```bash
 # Terminal 1: Start the Rust engine
-cargo run --bin http-server
+cargo run -p http-server
 
 # Terminal 2: Run the AI eval demo
 bun examples/ai-eval/index.ts

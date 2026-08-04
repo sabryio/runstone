@@ -79,7 +79,7 @@ cargo clippy --workspace
 
 ```bash
 # Run the HTTP example (from workspace root)
-cargo run --bin http-server
+cargo run -p http-server
 # Listens on http://localhost:8080
 
 # Check health endpoint
@@ -472,9 +472,9 @@ Security is application-specific - the engine itself just orchestrates workflows
 ### Enable Trace Logging
 
 ```bash
-RUST_LOG=debug cargo run --bin http-server
+RUST_LOG=debug cargo run -p http-server
 # or
-RUST_LOG=trace cargo run --bin http-server
+RUST_LOG=trace cargo run -p http-server
 ```
 
 ### Inspect Run History

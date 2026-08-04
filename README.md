@@ -72,7 +72,7 @@ runtime dependency beyond `zod` — `fetch` and `AbortController` used directly.
 ### Run the HTTP example
 
 ```bash
-cargo run --bin http-server
+cargo run -p http-server
 # workflow-engine listening on :8080
 # Registry starts empty — workflows register when workers connect
 ```

@@ -53,7 +53,7 @@ await client.schedule(
 
 ```bash
 # Terminal 1: Start the Rust engine
-cargo run --bin http-server
+cargo run -p http-server
 
 # Terminal 2: Run the scheduled reminder demo
 bun examples/scheduled-reminder/index.ts

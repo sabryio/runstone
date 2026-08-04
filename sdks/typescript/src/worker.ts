@@ -92,7 +92,10 @@ function makeContext(
       const output = await fn();
 
       // 3. Persist to server (write).
-      const body: StepWriteRequest = { name, result: { ok: output } };
+      // Coerce undefined → null: JSON.stringify silently drops keys with
+      // undefined values, producing {} which serde cannot deserialize as
+      // either the Ok or Err variant. void-returning steps must send null.
+      const body: StepWriteRequest = { name, result: { ok: output ?? null } };
       const res = await fetch(`${baseUrl}/runs/${runId}/steps`, {
         method: "POST",
         headers: { "content-type": "application/json" },

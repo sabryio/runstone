@@ -11,7 +11,7 @@
  * to external events (email clicks) and adjust behavior accordingly.
  *
  * Run:
- *   cargo run --bin http-server                # terminal 1 (Rust engine)
+ *   cargo run -p http-server                # terminal 1 (Rust engine)
  *   bun examples/drip-campaign/index.ts        # terminal 2 (TypeScript worker)
  */
 import { createWorkflowClient, createWorker } from "../../src/index.js";

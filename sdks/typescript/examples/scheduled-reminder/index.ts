@@ -7,7 +7,7 @@
  * Your workflow engine already supports this via the schedule() API!
  *
  * Run:
- *   cargo run --bin http-server                    # terminal 1 (Rust engine)
+ *   cargo run -p http-server                    # terminal 1 (Rust engine)
  *   bun examples/scheduled-reminder/index.ts       # terminal 2 (TypeScript worker)
  */
 import { createWorkflowClient, createWorker } from "../../src/index.js";
@@ -28,13 +28,13 @@ async function main() {
 
   // ── Scenario 1: Immediate execution (trigger now) ────────────────────
   console.log("═══ Scenario 1: Immediate Execution ═══\n");
-  
+
   const immediateRun = await client.trigger(sendReminder, {
     user: { email: "johnny.utah@fbi.gov" },
     message: "Your meeting starts in 5 minutes!",
   });
   console.log(`→ Triggered immediately: ${immediateRun.id}`);
-  
+
   const immediateResult = await immediateRun.wait({ timeoutMs: 10_000 });
   console.log(`✓ Email sent: ${immediateResult.id}\n`);
 

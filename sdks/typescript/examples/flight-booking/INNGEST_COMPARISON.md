@@ -126,7 +126,7 @@ If you're using Inngest today and want to self-host:
 2. Replace `step.run()` with `ctx.step()`
 3. Replace `step.waitForEvent()` with `ctx.waitForEvent()`
 4. Replace `step.sleep()` with `ctx.sleep()`
-5. Deploy the Rust engine (`cargo run --bin http-server`)
+5. Deploy the Rust engine (`cargo run -p http-server`)
 6. Deploy your TS worker (`bun examples/index.ts`)
 
 **Result**: Same step-by-step checkpointing behavior, but fully self-hosted.
