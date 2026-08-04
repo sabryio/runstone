@@ -1,42 +1,98 @@
 import type { WorkflowDefinition, Context as WorkflowContext } from "./workflow.js";
+import type { StepRecord, StepWriteRequest } from "./wire.js";
 
 interface LeaseResponse {
   run_id: string;
   input: unknown;
 }
 
-/**
- * SRP: this file only does register -> lease -> execute -> complete -> unregister.
- * It knows nothing about triggering or querying runs — that's WorkflowClient's job.
- *
- * On start(), the worker announces its workflow names to the server via
- * POST /internal/workers. The server dynamically registers them as remote
- * workflows — no Rust code changes or restarts needed to add new workflows.
- *
- * On stop(), the worker calls DELETE /internal/workers/:id so the server
- * can remove workflows that no other worker covers.
- *
- * Known gap (documented, not hidden): the Context passed to `handler` here
- * does NOT checkpoint through the server's StateStore the way Rust's
- * ctx.step does — step() runs the function inline. A worker restart mid-run
- * re-executes from the top rather than resuming from a cached step.
- */
-function makeInlineContext(): WorkflowContext {
+// ── Step checkpointing context ─────────────────────────────────────────────
+//
+// Option C: pre-fetch on lease + write-through cache.
+//
+//   1. On lease: GET /runs/:id/history  →  populate local Map with Ok results
+//   2. ctx.step(name, fn):
+//        a. cache hit  →  return cached value immediately (replay, zero network)
+//        b. cache miss →  execute fn()
+//                      →  POST /runs/:id/steps  (persist to server)
+//                      →  update local cache    (write-through)
+//   3. Failure: NOT written — retry re-executes the failed step
+//
+// This gives Rust Context::step parity: crash-safe, idempotent, and efficient.
+
+async function fetchStepCache(
+  baseUrl: string,
+  runId: string,
+): Promise<Map<string, unknown>> {
+  const res = await fetch(`${baseUrl}/runs/${runId}/history`);
+  if (!res.ok) {
+    // Non-fatal: if history fetch fails, start with empty cache.
+    // Worst case: already-completed steps re-execute (same as before this feature).
+    console.warn(`[worker] could not fetch step history for ${runId}: ${res.status}`);
+    return new Map();
+  }
+  const records = (await res.json()) as StepRecord[];
+  const cache = new Map<string, unknown>();
+  for (const r of records) {
+    // Only cache successful results — failed steps must re-execute on retry.
+    if ("Ok" in r.result) {
+      cache.set(r.name, r.result.Ok);
+    }
+  }
+  return cache;
+}
+
+function makeContext(
+  baseUrl: string,
+  runId: string,
+  stepCache: Map<string, unknown>,
+): WorkflowContext {
   return {
-    async step<T>(_name: string, fn: () => Promise<T>): Promise<T> {
-      return fn();
+    async step<T>(name: string, fn: () => Promise<T>): Promise<T> {
+      // 1. Cache hit → replay without executing fn or touching the network.
+      if (stepCache.has(name)) {
+        return stepCache.get(name) as T;
+      }
+
+      // 2. Cache miss → execute.
+      const output = await fn();
+
+      // 3. Persist to server (write).
+      const body: StepWriteRequest = { name, result: { ok: output } };
+      const res = await fetch(`${baseUrl}/runs/${runId}/steps`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        // Step ran but checkpoint failed. Log and continue — the step result
+        // is still returned to the caller. On retry this step re-executes,
+        // which is safe as long as steps are designed to be idempotent.
+        console.warn(`[worker] step checkpoint failed for '${name}' on run ${runId}: ${res.status}`);
+      }
+
+      // 4. Write-through: update local cache so subsequent steps in this
+      //    run see it without another network round-trip.
+      stepCache.set(name, output);
+
+      return output;
     },
+
     async sleep(_name: string, ms: number): Promise<void> {
       await new Promise((r) => setTimeout(r, ms));
     },
+
     async waitForEvent<T>(): Promise<T> {
       throw new Error("waitForEvent is not implemented in the TS worker runtime yet");
     },
+
     log(message: string): void {
       console.log(`[workflow] ${message}`);
     },
   };
 }
+
+// ── Worker ─────────────────────────────────────────────────────────────────
 
 export interface WorkerOptions {
   url: string;
@@ -60,13 +116,14 @@ export interface Worker {
 
 /**
  * Creates a worker that:
- *   1. On start: POST /internal/workers  { worker_id, workflows: [...names] }
- *   2. Polls:    GET /internal/lease/:workflow  -> {run_id, input} | 204
- *   3. Executes: runs the matching handler
- *   4. Completes: POST /internal/complete/:run_id  {ok:{output}} | {err:{error}}
- *   5. On stop:  DELETE /internal/workers/:worker_id
+ *   1. On start:   POST /internal/workers  { worker_id, workflows: [...names] }
+ *   2. Poll:       GET  /internal/lease/:workflow  → {run_id, input} | 204
+ *   3. Pre-fetch:  GET  /runs/:id/history  → populate step cache
+ *   4. Execute:    run handler with checkpointing context
+ *   5. Complete:   POST /internal/complete/:run_id  {ok:{output}} | {err:{error}}
+ *   6. On stop:    DELETE /internal/workers/:worker_id
  *
- * stop() aborts each loop's in-flight fetch via AbortController so shutdown
+ * stop() aborts each in-flight lease poll via AbortController so shutdown
  * is near-instant rather than waiting out the 25s long-poll window.
  */
 export function createWorker(opts: WorkerOptions): Worker {
@@ -77,8 +134,6 @@ export function createWorker(opts: WorkerOptions): Worker {
   const loops: Promise<void>[] = [];
 
   async function register(): Promise<void> {
-    // Only register workflows that have a handler — client-only definitions
-    // (no handler) are for triggering only and should not be registered as workers.
     const executableWorkflows = opts.workflows.filter((w) => w.handler != null);
     if (executableWorkflows.length === 0) {
       throw new Error("createWorker requires at least one workflow with a handler");
@@ -94,7 +149,7 @@ export function createWorker(opts: WorkerOptions): Worker {
     if (!res.ok) {
       throw new Error(`worker registration failed: ${res.status} ${await res.text()}`);
     }
-    const { registered } = await res.json() as { registered: string[] };
+    const { registered } = (await res.json()) as { registered: string[] };
     console.log(`[worker] registered workflows: ${registered.join(", ")}`);
   }
 
@@ -107,6 +162,7 @@ export function createWorker(opts: WorkerOptions): Worker {
   }
 
   async function pollOnce(def: WorkflowDefinition<any, any>): Promise<boolean> {
+    // ── Lease ────────────────────────────────────────────────────────────
     const controller = new AbortController();
     controllers.add(controller);
     let res: Response;
@@ -121,20 +177,26 @@ export function createWorker(opts: WorkerOptions): Worker {
     if (!res.ok) throw new Error(`lease poll failed: ${res.status} ${await res.text()}`);
 
     const lease = (await res.json()) as LeaseResponse;
-    const ctx = makeInlineContext();
+    const runId = lease.run_id;
 
+    // ── Pre-fetch step history (Option C) ────────────────────────────────
+    const stepCache = await fetchStepCache(baseUrl, runId);
+    const ctx = makeContext(baseUrl, runId, stepCache);
+
+    // ── Execute ──────────────────────────────────────────────────────────
     try {
       const input = def.input.parse(lease.input);
       if (!def.handler) throw new Error(`workflow '${def.name}' has no handler`);
       const output = await def.handler(ctx, input);
-      def.output.parse(output); // fail loudly if the handler violates its own contract
-      await fetch(`${baseUrl}/internal/complete/${lease.run_id}`, {
+      def.output.parse(output); // fail loudly if handler violates its own contract
+
+      await fetch(`${baseUrl}/internal/complete/${runId}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ ok: { output } }),
       });
     } catch (err) {
-      await fetch(`${baseUrl}/internal/complete/${lease.run_id}`, {
+      await fetch(`${baseUrl}/internal/complete/${runId}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({

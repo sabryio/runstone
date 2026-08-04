@@ -40,6 +40,12 @@ export interface ApiErrorBody {
   message: string;
 }
 
+/** Body sent to POST /runs/:id/steps to checkpoint a step result. */
+export interface StepWriteRequest {
+  name: string;
+  result: { ok: unknown } | { err: string };
+}
+
 export function isTerminal(status: RunStatus): boolean {
   return status.state === "completed" || status.state === "failed" || status.state === "cancelled";
 }

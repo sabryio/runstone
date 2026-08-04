@@ -53,6 +53,7 @@ pub fn router(
         .route("/runs", get(list_runs))
         .route("/runs/:id", get(get_run))
         .route("/runs/:id/history", get(history))
+        .route("/runs/:id/steps", post(write_step))
         .route("/runs/:id/cancel", post(cancel))
         .route("/runs/:id/retry", post(retry))
         .route("/health", get(health))
@@ -299,6 +300,38 @@ async fn history(
     let id = parse_run_id(&id)?;
     let records = orch.history(id).await.map_err(ApiWrap)?;
     Ok(Json(records))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StepResultBody {
+    Ok(serde_json::Value),
+    Err(String),
+}
+
+#[derive(Deserialize)]
+struct WriteStepRequest {
+    name: String,
+    result: StepResultBody,
+}
+
+/// Called by a remote worker (e.g. TypeScript) to persist a step result.
+/// Enables replay-on-crash: if the worker restarts mid-run, completed steps
+/// are skipped and execution resumes from the first un-checkpointed step.
+async fn write_step(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(id): Path<String>,
+    Json(req): Json<WriteStepRequest>,
+) -> Result<StatusCode, ApiWrap<WorkflowError>> {
+    let run_id = parse_run_id(&id)?;
+    let result = match req.result {
+        StepResultBody::Ok(v) => Ok(v),
+        StepResultBody::Err(e) => Err(e),
+    };
+    orch.record_step(run_id, req.name, result)
+        .await
+        .map_err(ApiWrap)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn cancel(

@@ -198,6 +198,26 @@ impl Orchestrator {
         self.store.history(id).await
     }
 
+    /// Persists a step result on behalf of an external worker (e.g. TypeScript).
+    /// Same path Rust's Context::step uses internally — exposed here so the
+    /// HTTP layer can write checkpoints sent by remote workers.
+    pub async fn record_step(
+        &self,
+        run_id: RunId,
+        name: String,
+        result: Result<serde_json::Value, String>,
+    ) -> Result<(), WorkflowError> {
+        self.store
+            .record_step(StepRecord {
+                run_id,
+                name,
+                attempt: 1,
+                result,
+                recorded_at: chrono::Utc::now(),
+            })
+            .await
+    }
+
     pub async fn cancel(&self, id: RunId) -> Result<(), WorkflowError> {
         if let Some(handle) = self.running.lock().unwrap().remove(&id) {
             handle.abort();

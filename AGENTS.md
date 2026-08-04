@@ -235,6 +235,7 @@ All HTTP routes defined in `examples/http-server/src/routes.rs`.
 - `GET /runs` - List runs (query: `?workflow=name&limit=N`)
 - `GET /runs/:id` - Run status, output, or error
 - `GET /runs/:id/history` - Step-by-step execution trace
+- `POST /runs/:id/steps` - Persist a step result (body: `{"name": "...", "result": {"ok": ...} | {"err": "..."}}`)
 - `POST /runs/:id/cancel` - Abort running run
 - `POST /runs/:id/retry` - Retry from last checkpoint
 
@@ -365,13 +366,15 @@ Only depend on trait abstractions defined in `src/ports.rs`.
 
 ### 1. TypeScript Worker Step Checkpointing
 
-**Issue**: TS worker `ctx.step()` does NOT persist through server's `StateStore` yet.
+**Status**: ✅ Implemented — Option C (pre-fetch on lease + write-through cache).
 
-**Impact**: Worker restart mid-run re-executes from top instead of resuming from cached steps.
+**How it works**:
+- On lease: `GET /runs/:id/history` pre-fetches all completed step results into a local Map
+- `ctx.step()` checks the Map first (zero network on replay), then executes and writes to `POST /runs/:id/steps`
+- Write-through: local cache updated immediately after each write
+- Only `Ok` results are cached — failed steps re-execute on retry
 
-**Workaround**: Ensure worker process stability, or design steps to be idempotent.
-
-**Status**: Known limitation, not implemented yet.
+**Remaining limitation**: `ctx.sleep()` is still in-process only. A worker restart mid-sleep will re-execute the sleep from the beginning rather than resuming from where it was.
 
 ### 2. Memory Adapter Durability
 
@@ -504,9 +507,9 @@ Before merging:
 ## Future Work (Not Implemented Yet)
 
 - **Postgres adapter**: Persistent `StateStore`, migrations in `migrations/`
-- **TS worker step checkpointing**: Persist `ctx.step()` results server-side
-- **ctx.waitForEvent**: Mid-workflow event waiting
+- **ctx.sleep() persistence**: TS worker sleep is in-process only; restart re-executes from the beginning of the sleep
+- **ctx.waitForEvent**: Mid-workflow event waiting in TypeScript workers
 - **Remote workflow cancellation signal**: Notify TS workers of cancelled runs
-- **Authentication/authorization**: Secure API endpoints
+- **Authentication/authorization**: Secure API and worker registration endpoints
 - **Observability**: Metrics, distributed tracing
 - **Horizontal scaling**: Multi-instance orchestrator with distributed locking
