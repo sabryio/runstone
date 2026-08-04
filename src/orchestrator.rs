@@ -257,6 +257,17 @@ impl Orchestrator {
     /// Persists a step result on behalf of an external worker (e.g. TypeScript).
     /// Same path Rust's Context::step uses internally — exposed here so the
     /// HTTP layer can write checkpoints sent by remote workers.
+    /// Retrieves a cached step result for a given run and step name.
+    /// Used by the /internal/fetch route to replay cached HTTP responses
+    /// without re-executing the outbound request.
+    pub async fn get_step_result(
+        &self,
+        run_id: RunId,
+        step: &str,
+    ) -> Result<Option<Result<serde_json::Value, String>>, WorkflowError> {
+        self.store.get_step_result(run_id, step).await
+    }
+
     pub async fn record_step(
         &self,
         run_id: RunId,

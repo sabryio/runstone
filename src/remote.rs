@@ -1,4 +1,11 @@
-use crate::{Registry, RunId, WorkflowError};
+use crate::{Registry, RunId, WorkflowConfig, WorkflowError};
+
+/// Per-workflow registration metadata sent by a worker on connect.
+#[derive(Debug)]
+pub struct WorkflowRegistration {
+    pub name: String,
+    pub concurrency_limit: Option<u32>,
+}
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -48,22 +55,25 @@ impl RemoteHub {
     pub fn register_worker(
         self: &Arc<Self>,
         worker_id: String,
-        workflow_names: Vec<String>,
+        registrations: Vec<WorkflowRegistration>,
         registry: &Registry,
     ) {
         let mut workers = self.workers.lock().unwrap();
         let entry = workers.entry(worker_id).or_default();
 
-        for name in workflow_names {
-            self.ensure_queue(&name);
-            entry.insert(name.clone());
+        for reg in registrations {
+            self.ensure_queue(&reg.name);
+            entry.insert(reg.name.clone());
 
             // Only register in the registry if not already present (another
             // worker may have registered the same workflow already).
-            if registry.get(&name).is_none() {
+            if registry.get(&reg.name).is_none() {
                 use crate::RemoteWorkflow;
-                let rw = RemoteWorkflow::new_dynamic(name.clone(), Arc::clone(self));
-                registry.register_remote(name, Arc::new(rw));
+                let mut config = WorkflowConfig::default();
+                config.concurrency_limit = reg.concurrency_limit;
+                let rw = RemoteWorkflow::new_dynamic(reg.name.clone(), Arc::clone(self))
+                    .with_config(config);
+                registry.register_remote(reg.name, Arc::new(rw));
             }
         }
 

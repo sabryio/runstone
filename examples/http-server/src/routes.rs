@@ -8,8 +8,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use workflow_engine::{
-    AdminClient, EventSubscriber, Orchestrator, Registry, RemoteHub, RunFilter, RunId,
-    WorkflowError,
+    AdminClient, EventSubscriber, FetchRequest, FetchResponse, Orchestrator, Registry, RemoteHub,
+    RunFilter, RunId, WorkflowError, WorkflowRegistration,
 };
 
 #[derive(Clone)]
@@ -72,6 +72,7 @@ pub fn router(
         .route("/internal/complete/:run_id", post(complete))
         .route("/internal/events/*event_name", get(wait_event))
         .route("/internal/workers", post(register_worker))
+        .route("/internal/fetch/:run_id", post(execute_fetch))
         .route("/internal/workers/:worker_id", delete(unregister_worker))
         .route("/admin/pause/:workflow", post(pause_workflow))
         .route("/admin/resume/:workflow", post(resume_workflow))
@@ -407,13 +408,17 @@ struct SubscriptionEntry {
 }
 
 #[derive(Deserialize)]
+struct WorkflowEntry {
+    name: String,
+    /// Maps to `WorkflowConfig::concurrency_limit` — limits how many runs of
+    /// this workflow execute simultaneously (mirrors Inngest's `concurrency`).
+    concurrency_limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
 struct RegisterWorkerRequest {
-    /// Stable identifier for this worker process (e.g. hostname + PID).
     worker_id: String,
-    /// Names of the workflows this worker can execute.
-    workflows: Vec<String>,
-    /// Event → workflow bindings this worker declares.
-    /// Each entry subscribes `workflow` to fire whenever `event` is published.
+    workflows: Vec<WorkflowEntry>,
     #[serde(default)]
     subscriptions: Vec<SubscriptionEntry>,
 }
@@ -431,8 +436,16 @@ async fn register_worker(
     State(registry): State<Registry>,
     Json(req): Json<RegisterWorkerRequest>,
 ) -> Result<Json<RegisterWorkerResponse>, ApiWrap<WorkflowError>> {
-    let names = req.workflows.clone();
-    hub.register_worker(req.worker_id, req.workflows, &registry);
+    let names: Vec<String> = req.workflows.iter().map(|w| w.name.clone()).collect();
+    let registrations: Vec<WorkflowRegistration> = req
+        .workflows
+        .into_iter()
+        .map(|w| WorkflowRegistration {
+            name: w.name,
+            concurrency_limit: w.concurrency_limit,
+        })
+        .collect();
+    hub.register_worker(req.worker_id, registrations, &registry);
     for sub in &req.subscriptions {
         registry.subscribe_remote(&sub.event, &sub.workflow);
     }
@@ -502,4 +515,88 @@ fn parse_run_id(raw: &str) -> Result<RunId, ApiWrap<WorkflowError>> {
             reason: format!("'{raw}' is not a valid run id"),
         })
     })
+}
+
+// ── Durable HTTP fetch (ctx.fetch) ───────────────────────────────────────────
+
+/// Executes an outbound HTTP request on behalf of a TypeScript worker using
+/// Rust/reqwest, then checkpoints the response as a step result.
+///
+/// On replay (worker restart or retry), the cached response is returned
+/// immediately without re-executing the request — identical semantics to
+/// Inngest's `step.fetch`.
+///
+/// Called by the TypeScript worker runtime when `ctx.fetch(name, url, init?)`
+/// is used inside a workflow handler.
+async fn execute_fetch(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(run_id): Path<String>,
+    Json(req): Json<FetchRequest>,
+) -> Result<Json<FetchResponse>, ApiWrap<WorkflowError>> {
+    let run_id = parse_run_id(&run_id)?;
+
+    // Replay: if this step was already executed, return the cached response
+    // without making another outbound request.
+    if let Some(Ok(cached)) = orch
+        .get_step_result(run_id, &req.name)
+        .await
+        .map_err(ApiWrap)?
+    {
+        let response: FetchResponse = serde_json::from_value(cached)
+            .map_err(|e| ApiWrap(WorkflowError::Internal(e.to_string())))?;
+        return Ok(Json(response));
+    }
+
+    // Execute outbound request via reqwest — Rust async I/O, not the JS worker.
+    let client = reqwest::Client::new();
+    let method: reqwest::Method = req.method.parse().map_err(|_| {
+        ApiWrap(WorkflowError::InvalidInput {
+            workflow: "*".into(),
+            reason: format!("invalid HTTP method: {}", req.method),
+        })
+    })?;
+    let mut builder = client
+        .request(method, &req.url)
+        .timeout(Duration::from_millis(req.timeout_ms));
+    for (key, value) in &req.headers {
+        builder = builder.header(key, value);
+    }
+    if let Some(body) = req.body {
+        builder = builder.body(body);
+    }
+
+    let resp = builder.send().await.map_err(|e| {
+        ApiWrap(WorkflowError::Internal(format!(
+            "ctx.fetch request failed: {e}"
+        )))
+    })?;
+
+    let status = resp.status().as_u16();
+    let ok = (200..300).contains(&(status as u32));
+    let headers: std::collections::HashMap<String, String> = resp
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_string())))
+        .collect();
+    let body = resp.text().await.map_err(|e| {
+        ApiWrap(WorkflowError::Internal(format!(
+            "ctx.fetch failed reading response body: {e}"
+        )))
+    })?;
+
+    let response = FetchResponse {
+        status,
+        ok,
+        headers,
+        body,
+    };
+
+    // Checkpoint — on retry the cached result is served above.
+    let serialized = serde_json::to_value(&response)
+        .map_err(|e| ApiWrap(WorkflowError::Internal(e.to_string())))?;
+    orch.record_step(run_id, req.name, Ok(serialized))
+        .await
+        .map_err(ApiWrap)?;
+
+    Ok(Json(response))
 }

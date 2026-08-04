@@ -89,8 +89,8 @@ pub use invoker::WorkflowInvoker;
 pub use ports::{Clock, EventPublisher, EventSubscriber, RealClock, RunReader, StateStore};
 pub use retry::{BackoffStrategy, JoinPolicy, RetryPolicy, WorkflowConfig};
 pub use run::{
-    EngineMetrics, Paginated, RunFailedError, RunFailedPayload, RunFilter, RunSnapshot, RunStatus,
-    StepRecord,
+    EngineMetrics, FetchRequest, FetchResponse, Paginated, RunFailedError, RunFailedPayload,
+    RunFilter, RunSnapshot, RunStatus, StepRecord,
 };
 pub use workflow::{ErasedWorkflow, Workflow};
 
@@ -98,5 +98,5 @@ pub use workflow::{ErasedWorkflow, Workflow};
 pub use admin::AdminClient;
 pub use orchestrator::Orchestrator;
 pub use registry::Registry;
-pub use remote::{Lease, RemoteHub};
+pub use remote::{Lease, RemoteHub, WorkflowRegistration};
 pub use remote_workflow::RemoteWorkflow;

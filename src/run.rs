@@ -76,7 +76,43 @@ pub type RunResult<T> = Result<T, WorkflowError>;
 
 // ── System lifecycle event payloads ──────────────────────────────────────────
 
-/// Payload of the `workflow/run.failed` system event emitted by the engine
+/// Outbound HTTP request submitted by a worker via `ctx.fetch()`.
+/// The engine (Rust/reqwest) executes the request and checkpoints the response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FetchRequest {
+    /// Step name — used as the checkpoint key for replay-on-crash.
+    pub name: String,
+    /// Target URL.
+    pub url: String,
+    /// HTTP method. Defaults to `"GET"`.
+    #[serde(default = "fetch_default_method")]
+    pub method: String,
+    /// Request headers.
+    #[serde(default)]
+    pub headers: std::collections::HashMap<String, String>,
+    /// Request body (UTF-8 text). `None` for GET/HEAD.
+    pub body: Option<String>,
+    /// Per-request timeout in milliseconds. Defaults to 30 000.
+    #[serde(default = "fetch_default_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn fetch_default_method() -> String { "GET".into() }
+fn fetch_default_timeout_ms() -> u64 { 30_000 }
+
+/// Serialized HTTP response returned to the worker and stored as a step checkpoint.
+/// `.text()` and `.json()` on the TypeScript side are synchronous because the
+/// body is already fully downloaded by the time the worker receives this.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FetchResponse {
+    pub status: u16,
+    /// `true` when `status` is in the 200–299 range.
+    pub ok: bool,
+    pub headers: std::collections::HashMap<String, String>,
+    /// Response body as UTF-8 text.
+    pub body: String,
+}
+
 /// whenever a run exhausts all retry attempts and transitions to Failed.
 ///
 /// Any workflow can subscribe to this event via `on: workflowRunFailed` in the

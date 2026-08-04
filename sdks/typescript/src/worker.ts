@@ -1,5 +1,5 @@
 import type { WorkflowDefinition, Context as WorkflowContext, EventDefinition } from "./workflow.js";
-import type { StepRecord, StepWriteRequest, SubscriptionEntry, WaitEventResponse } from "./wire.js";
+import type { FetchRequest, FetchResponse, StepRecord, StepWriteRequest, SubscriptionEntry, WaitEventResponse } from "./wire.js";
 
 interface LeaseResponse {
   run_id: string;
@@ -74,6 +74,17 @@ async function fetchStepCache(
     }
   }
   return cache;
+}
+
+/** Wraps a cached FetchResponse with synchronous .text() and .json() accessors. */
+function makeFetchHandle(r: FetchResponse) {
+  return {
+    status: r.status,
+    ok: r.ok,
+    headers: r.headers,
+    text: () => r.body,
+    json: <T = unknown>() => JSON.parse(r.body) as T,
+  };
 }
 
 function makeContext(
@@ -187,6 +198,40 @@ function makeContext(
     log(message: string): void {
       console.log(`[workflow] ${message}`);
     },
+
+    async fetch(name, url, init) {
+      // Cache hit → replay without any network round-trip.
+      if (stepCache.has(name)) {
+        const cached = stepCache.get(name) as FetchResponse;
+        return makeFetchHandle(cached);
+      }
+
+      // Delegate outbound HTTP to Rust/reqwest — worker thread is free
+      // during the entire network call.
+      const reqBody: FetchRequest = {
+        name,
+        url,
+        method: init?.method,
+        headers: init?.headers,
+        body: init?.body,
+        timeout_ms: init?.timeoutMs,
+      };
+      const res = await fetch(`${baseUrl}/internal/fetch/${runId}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(reqBody),
+      });
+      if (!res.ok) {
+        throw new Error(
+          `ctx.fetch failed for '${name}': ${res.status} ${await res.text()}`,
+        );
+      }
+      const response = (await res.json()) as FetchResponse;
+
+      // Write-through cache — subsequent replay within this run is zero-network.
+      stepCache.set(name, response);
+      return makeFetchHandle(response);
+    },
   };
 
   return context;
@@ -248,7 +293,10 @@ export function createWorker(opts: WorkerOptions): Worker {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         worker_id: workerId,
-        workflows: executableWorkflows.map((w) => w.name),
+        workflows: executableWorkflows.map((w) => ({
+          name: w.name,
+          concurrency_limit: w.concurrencyLimit ?? null,
+        })),
         subscriptions,
       }),
     });

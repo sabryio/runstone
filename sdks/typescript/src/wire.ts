@@ -53,6 +53,24 @@ export interface PublishResponse {
   event_id: RunId;
 }
 
+/** Request body for POST /internal/fetch/:run_id */
+export interface FetchRequest {
+  name: string;
+  url: string;
+  method?: string | undefined;
+  headers?: Record<string, string> | undefined;
+  body?: string | undefined;
+  timeout_ms?: number | undefined;
+}
+
+/** Response from POST /internal/fetch/:run_id — body already downloaded by Rust */
+export interface FetchResponse {
+  status: number;
+  ok: boolean;
+  headers: Record<string, string>;
+  body: string;
+}
+
 /** Single event → workflow binding sent during worker registration. */
 export interface SubscriptionEntry {
   event: string;

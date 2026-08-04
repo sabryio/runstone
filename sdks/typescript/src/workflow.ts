@@ -111,5 +111,52 @@ export interface Context {
     input: In,
     opts?: { timeoutMs?: number },
   ): Promise<Out>;
+  /**
+   * Executes a durable outbound HTTP request via the engine (Rust/reqwest).
+   * The worker is NOT involved in the network call — Rust's async I/O handles
+   * the connection while the worker thread is free.
+   *
+   * The response is checkpointed as a step result. On retry, the cached
+   * response is returned without re-executing the request — identical to
+   * Inngest's `step.fetch`.
+   *
+   * `.text()` and `.json()` are synchronous because the body is already fully
+   * downloaded by the time the worker receives the response.
+   *
+   * @example
+   * ```typescript
+   * // Single fetch (mirrors Inngest's step.fetch example)
+   * const response = await ctx.fetch(
+   *   "fetch-file",
+   *   "https://example-files.online-convert.com/document/txt/example.txt",
+   * );
+   * const text = response.text();
+   *
+   * // Parallel fetches with Promise.all
+   * const responses = await Promise.all(
+   *   files.map((file) =>
+   *     ctx.fetch(`fetch-${file.id}`, `https://api.example.com/files/${file.id}`)
+   *   )
+   * );
+   * ```
+   */
+  fetch(
+    name: string,
+    url: string,
+    init?: {
+      method?: string;
+      headers?: Record<string, string>;
+      body?: string;
+      timeoutMs?: number;
+    },
+  ): Promise<{
+    status: number;
+    ok: boolean;
+    headers: Record<string, string>;
+    /** Returns the response body as text (synchronous — already downloaded). */
+    text(): string;
+    /** Parses the response body as JSON (synchronous — already downloaded). */
+    json<T = unknown>(): T;
+  }>;
   log(message: string): void;
 }
