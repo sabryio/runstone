@@ -7,3 +7,4 @@ export type { RunId, RunStatus, RunSnapshot, StepRecord, Paginated } from "./wir
 export { isTerminal } from "./wire.js";
 export { createWorker } from "./worker.js";
 export type { Worker, WorkerOptions } from "./worker.js";
+export { workflowRunFailed } from "./events.js";

@@ -88,7 +88,10 @@ pub use ids::RunId;
 pub use invoker::WorkflowInvoker;
 pub use ports::{Clock, EventPublisher, EventSubscriber, RealClock, RunReader, StateStore};
 pub use retry::{BackoffStrategy, JoinPolicy, RetryPolicy, WorkflowConfig};
-pub use run::{EngineMetrics, Paginated, RunFilter, RunSnapshot, RunStatus, StepRecord};
+pub use run::{
+    EngineMetrics, Paginated, RunFailedError, RunFailedPayload, RunFilter, RunSnapshot, RunStatus,
+    StepRecord,
+};
 pub use workflow::{ErasedWorkflow, Workflow};
 
 // Engine components

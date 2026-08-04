@@ -73,3 +73,31 @@ pub struct EngineMetrics {
 }
 
 pub type RunResult<T> = Result<T, WorkflowError>;
+
+// ── System lifecycle event payloads ──────────────────────────────────────────
+
+/// Payload of the `workflow/run.failed` system event emitted by the engine
+/// whenever a run exhausts all retry attempts and transitions to Failed.
+///
+/// Any workflow can subscribe to this event via `on: workflowRunFailed` in the
+/// TypeScript SDK — no Rust changes required. Mirrors Inngest's
+/// `inngest/function.failed` pattern.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunFailedPayload {
+    /// Error details from the exhausted run.
+    pub error: RunFailedError,
+    /// Name of the workflow that failed.
+    pub workflow_id: String,
+    /// ID of the specific run that failed.
+    pub run_id: RunId,
+    /// Original input that was passed to the failed run.
+    pub input: serde_json::Value,
+}
+
+/// Error information carried inside [`RunFailedPayload`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunFailedError {
+    pub message: String,
+    /// Always `"WorkflowError"` for engine-level failures.
+    pub name: String,
+}

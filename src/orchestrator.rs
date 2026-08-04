@@ -365,6 +365,35 @@ impl Orchestrator {
                             },
                         )
                         .await;
+                    // Emit system lifecycle event so user workflows subscribed
+                    // to "workflow/run.failed" can react (alerting, dead-letter
+                    // processors, audit trails, etc.).
+                    //
+                    // Recursion guard: skip the emit if the failing workflow is
+                    // itself subscribed to "workflow/run.failed" — that means it
+                    // IS a failure handler and re-emitting would create a loop.
+                    let is_failure_handler = this
+                        .registry
+                        .subscribers_for("workflow/run.failed")
+                        .iter()
+                        .any(|s| s.workflow == def.name());
+                    if !is_failure_handler {
+                        if let Ok(payload) = serde_json::to_value(crate::RunFailedPayload {
+                            error: crate::RunFailedError {
+                                message: e.to_string(),
+                                name: "WorkflowError".into(),
+                            },
+                            workflow_id: def.name().to_string(),
+                            run_id,
+                            input: input.clone(),
+                        }) {
+                            // Use the orchestrator (not the raw bus) so
+                            // publish_correlated fans out to subscribed workflows.
+                            let _ = this
+                                .publish_correlated("workflow/run.failed", None, payload)
+                                .await;
+                        }
+                    }
                 }
             }
             running.lock().unwrap().remove(&run_id);
