@@ -1,7 +1,6 @@
-use crate::registry::Registry;
+use crate::application::registry::Registry;
 use crate::{
-    Clock, Context, EventPublisher, EventSubscriber, Paginated, RealClock, RealtimeBus, RunFilter,
-    RunId, RunSnapshot, RunStatus, StateStore, StepRecord, WorkflowError, WorkflowInvoker,
+    Clock, Context, EventPublisher, EventSubscriber, Paginated, RealClock, RealtimeBus, RunFilter, RunId, RunSnapshot, RunStatus, StateStore, StepRecord, WorkflowError, WorkflowInvoker,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -496,8 +495,10 @@ impl WorkflowInvoker for Orchestrator {
 pub mod test {
     use super::*;
     use crate::{
-        memory::{MemoryEventBus, MemoryStateStore, TestClock},
-        Registry, RunReader, StepRecord,
+        adapters::memory::{MemoryEventBus, MemoryStateStore, TestClock},
+        application::Registry,
+        domain::types::StepRecord,
+        ports::RunReader,
     };
 
     /// Everything a test needs beyond the ordinary trigger/publish/run surface:

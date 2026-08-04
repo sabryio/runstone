@@ -1,4 +1,5 @@
-use crate::{Registry, RunId, WorkflowConfig, WorkflowError};
+use crate::application::Registry;
+use crate::{RunId, WorkflowConfig, WorkflowError};
 
 /// Per-workflow registration metadata sent by a worker on connect.
 #[derive(Debug)]

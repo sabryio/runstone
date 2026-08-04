@@ -24,10 +24,10 @@ impl BackoffStrategy {
 pub struct RetryPolicy {
     pub max_attempts: u32,
     pub backoff: BackoffStrategy,
-    pub retry_on: fn(&crate::error::WorkflowError) -> bool,
+    pub retry_on: fn(&crate::domain::types::WorkflowError) -> bool,
 }
 
-fn default_retry_on(_: &crate::error::WorkflowError) -> bool {
+fn default_retry_on(_: &crate::domain::types::WorkflowError) -> bool {
     true
 }
 

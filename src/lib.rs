@@ -7,7 +7,7 @@
 //! ```rust,no_run
 //! use workflow_engine::{
 //!     Workflow, Context, WorkflowError, Registry, Orchestrator,
-//!     memory::{MemoryStateStore, MemoryEventBus},
+//!     MemoryStateStore, MemoryEventBus,
 //! };
 //! use std::sync::Arc;
 //! # use serde::{Serialize, Deserialize};
@@ -59,48 +59,34 @@
 //! # }
 //! ```
 
-// Core domain types
-pub mod context;
-pub mod error;
-pub mod event;
-pub mod ids;
-pub mod invoker;
+// Clean Architecture layers
+pub mod adapters;
+pub mod application;
+pub mod domain;
 pub mod ports;
-pub mod realtime;
-pub mod retry;
-pub mod run;
-pub mod workflow;
 
-// Engine orchestration
-pub mod admin;
-pub mod orchestrator;
-pub mod registry;
-pub mod remote;
-pub mod remote_workflow;
-
-// Built-in memory adapters
-pub mod memory;
-
-// Re-exports for convenience
-pub use context::Context;
-pub use error::WorkflowError;
-pub use event::Event;
-pub use ids::RunId;
-pub use invoker::WorkflowInvoker;
-pub use ports::{
-    Clock, EventPublisher, EventSubscriber, RealClock, RealtimeBus, RunReader, StateStore,
+// Re-exports for convenience - Domain layer
+pub use domain::context::Context;
+pub use domain::event::Event;
+pub use domain::realtime::RealtimeContext;
+pub use domain::types::{
+    BackoffStrategy, JoinPolicy, RetryPolicy, RunId, WorkflowConfig, WorkflowError,
 };
-pub use realtime::{BroadcastRealtimeBus, ChannelFilter, ChannelMessage, RealtimeContext};
-pub use retry::{BackoffStrategy, JoinPolicy, RetryPolicy, WorkflowConfig};
-pub use run::{
+pub use domain::types::{
     EngineMetrics, FetchRequest, FetchResponse, Paginated, RunFailedError, RunFailedPayload,
     RunFilter, RunSnapshot, RunStatus, StepRecord,
 };
-pub use workflow::{ErasedWorkflow, Workflow};
+pub use domain::workflow::{ErasedWorkflow, Workflow};
 
-// Engine components
-pub use admin::AdminClient;
-pub use orchestrator::Orchestrator;
-pub use registry::Registry;
-pub use remote::{Lease, RemoteHub, WorkflowRegistration};
-pub use remote_workflow::RemoteWorkflow;
+// Re-exports - Ports layer
+pub use ports::{
+    ChannelFilter, ChannelMessage, Clock, EventPublisher, EventSubscriber, RealtimeBus, RunReader,
+    StateStore, WorkflowInvoker,
+};
+
+// Re-exports - Adapters layer
+pub use adapters::{BroadcastRealtimeBus, MemoryEventBus, MemoryStateStore, RealClock};
+
+// Re-exports - Application layer
+pub use application::remote::WorkflowRegistration;
+pub use application::{AdminClient, Lease, Orchestrator, Registry, RemoteHub, RemoteWorkflow};

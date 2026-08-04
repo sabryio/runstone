@@ -1,4 +1,4 @@
-use crate::remote::RemoteHub;
+use crate::application::remote::RemoteHub;
 use crate::{Context, ErasedWorkflow, WorkflowConfig, WorkflowError};
 use futures::future::BoxFuture;
 use std::sync::Arc;

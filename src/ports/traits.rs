@@ -1,8 +1,10 @@
-use crate::error::WorkflowError;
-use crate::ids::RunId;
-use crate::run::{Paginated, RunFilter, RunSnapshot, RunStatus, StepRecord};
+use crate::domain::types::{
+    Paginated, RunFilter, RunId, RunSnapshot, RunStatus, StepRecord, WorkflowError,
+};
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use futures::stream::BoxStream;
+use serde::{Deserialize, Serialize};
 
 /// ISP: read path split from write path — a component that only ever needs
 /// to answer "what's the status of run X" (e.g. the HTTP GET handler) depends
@@ -51,18 +53,6 @@ pub trait Clock: Send + Sync {
     async fn sleep(&self, duration: std::time::Duration);
 }
 
-pub struct RealClock;
-
-#[async_trait]
-impl Clock for RealClock {
-    async fn sleep(&self, duration: std::time::Duration) {
-        tokio::time::sleep(duration).await;
-    }
-}
-
-// Re-export RealtimeBus from the realtime module to keep ports as the trait collection
-pub use crate::realtime::RealtimeBus;
-
 /// ISP: PublishEvent is orthogonal to SubscribeEvent (the orchestrator publishes;
 /// only the engine worker subscribes) — no implementer is forced into the
 /// other half of what would otherwise be one fat EventBus trait.
@@ -88,4 +78,52 @@ pub trait EventSubscriber: Send + Sync {
         name: &str,
         correlation_id: Option<&str>,
     ) -> Result<BoxStream<'static, serde_json::Value>, WorkflowError>;
+}
+
+// DIP: Orchestrator and Context depend on this trait, not the concrete broadcast adapter
+#[async_trait]
+pub trait RealtimeBus: Send + Sync {
+    async fn publish(
+        &self,
+        channel: &str,
+        topic: &str,
+        run_id: Option<RunId>,
+        message: serde_json::Value,
+    ) -> Result<(), WorkflowError>;
+
+    async fn subscribe(
+        &self,
+        channel: &str,
+        topics: &[&str],
+        filter: Option<ChannelFilter>,
+    ) -> Result<BoxStream<'static, ChannelMessage>, WorkflowError>;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelMessage {
+    pub channel: String,
+    pub topic: String,
+    pub run_id: Option<RunId>,
+    pub data: serde_json::Value,
+    pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChannelFilter {
+    pub run_id: Option<RunId>,
+}
+
+/// DIP: Context needs to trigger/await other workflows (ctx.call / ctx.spawn),
+/// but domain must not depend on the engine crate that implements dispatch.
+/// The engine's Orchestrator implements this; Context only sees the trait.
+#[async_trait]
+pub trait WorkflowInvoker: Send + Sync {
+    async fn call(
+        &self,
+        workflow: &str,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value, WorkflowError>;
+
+    async fn spawn(&self, workflow: &str, input: serde_json::Value)
+        -> Result<RunId, WorkflowError>;
 }

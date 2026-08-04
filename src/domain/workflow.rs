@@ -1,6 +1,5 @@
-use crate::context::Context;
-use crate::error::WorkflowError;
-use crate::retry::WorkflowConfig;
+use crate::domain::context::Context;
+use crate::domain::types::{WorkflowConfig, WorkflowError};
 use futures::future::BoxFuture;
 use serde::de::DeserializeOwned;
 use serde::Serialize;

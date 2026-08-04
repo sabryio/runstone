@@ -2,8 +2,7 @@ mod routes;
 
 use std::sync::Arc;
 use workflow_engine::{
-    memory::{MemoryEventBus, MemoryStateStore},
-    BroadcastRealtimeBus, Orchestrator, Registry, RemoteHub,
+    BroadcastRealtimeBus, Orchestrator, Registry, RemoteHub, {MemoryEventBus, MemoryStateStore},
 };
 
 #[tokio::main]

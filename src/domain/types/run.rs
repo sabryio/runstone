@@ -1,5 +1,4 @@
-use crate::error::WorkflowError;
-use crate::ids::RunId;
+use crate::domain::types::{RunId, WorkflowError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -97,8 +96,12 @@ pub struct FetchRequest {
     pub timeout_ms: u64,
 }
 
-fn fetch_default_method() -> String { "GET".into() }
-fn fetch_default_timeout_ms() -> u64 { 30_000 }
+fn fetch_default_method() -> String {
+    "GET".into()
+}
+fn fetch_default_timeout_ms() -> u64 {
+    30_000
+}
 
 /// Serialized HTTP response returned to the worker and stored as a step checkpoint.
 /// `.text()` and `.json()` on the TypeScript side are synchronous because the

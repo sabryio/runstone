@@ -4,31 +4,54 @@ A durable workflow engine with a Rust core and network API. Combines event-drive
 
 ## Architecture
 
-Consolidated single-crate design with built-in memory adapters:
+Clean Architecture with explicit layer boundaries:
 
 ```
 workflow-engine/
-├── src/               # Core library (all orchestration logic)
-│   ├── workflow.rs    # Workflow trait
-│   ├── context.rs     # Context API  
-│   ├── orchestrator.rs # Orchestrator + test utilities
-│   ├── registry.rs    # Workflow registration
-│   ├── ports.rs       # Trait definitions
-│   ├── memory.rs      # Built-in MemoryStateStore, MemoryEventBus, TestClock
-│   └── ...
+├── src/                          # Core library (Clean Architecture layers)
+│   ├── domain/                   # Pure business logic (no dependencies on other layers)
+│   │   ├── workflow.rs           # Workflow trait, ErasedWorkflow
+│   │   ├── context.rs            # Context API
+│   │   ├── event.rs              # Event trait
+│   │   ├── realtime.rs           # RealtimeContext (domain API wrapper)
+│   │   └── types/                # Domain value objects
+│   │       ├── ids.rs            # RunId
+│   │       ├── run.rs            # RunSnapshot, RunStatus, StepRecord
+│   │       ├── error.rs          # WorkflowError
+│   │       └── retry.rs          # RetryPolicy, WorkflowConfig
+│   ├── ports/                    # Trait abstractions (dependency inversion)
+│   │   └── traits.rs             # StateStore, Clock, EventPublisher, EventSubscriber,
+│   │                             # RealtimeBus, WorkflowInvoker
+│   ├── adapters/                 # Infrastructure implementations
+│   │   └── memory/               # Built-in memory adapters
+│   │       ├── state.rs          # MemoryStateStore
+│   │       ├── event_bus.rs      # MemoryEventBus
+│   │       ├── clock.rs          # RealClock, TestClock
+│   │       └── realtime.rs       # BroadcastRealtimeBus
+│   └── application/              # Use case orchestration
+│       ├── orchestrator.rs       # Orchestrator + test utilities
+│       ├── registry.rs           # Workflow registration
+│       ├── admin.rs              # AdminClient
+│       ├── remote.rs             # RemoteHub
+│       └── remote_workflow.rs    # RemoteWorkflow
 └── examples/
-    └── http-server/   # HTTP API example (optional)
+    └── http-server/              # HTTP API example (optional)
 ```
 
 **Key Point**: The core `workflow-engine` library has NO HTTP dependencies. HTTP is just one example of how to expose the engine. You can embed the orchestrator directly in your application, or build adapters for CLI, gRPC, message queues, Lambda, etc.
 
+**Dependency flow**: domain ← ports ← adapters/application. Domain has zero dependencies on infrastructure or orchestration.
+
 ### Project Structure
 
-Single library crate with HTTP example:
+Single library crate with Clean Architecture layers:
 
-- **src/** - Core `workflow-engine` library: orchestration, built-in memory adapters, test utilities
+- **src/domain/** - Pure business logic: Workflow trait, Context API, domain types (RunId, WorkflowError, etc.)
+- **src/ports/** - Trait abstractions for dependency inversion (StateStore, Clock, EventPublisher, etc.)
+- **src/adapters/** - Infrastructure implementations (memory/, future: postgres/)
+- **src/application/** - Use case orchestration (Orchestrator, Registry, AdminClient, RemoteHub)
 - **examples/http-server/** - HTTP server exposing the engine. Starts with empty registry — workflows register dynamically when workers connect.
-- **tests/** - Inline in `src/orchestrator.rs` under `#[cfg(test)]`
+- **tests/** - Inline in `src/application/orchestrator.rs` under `#[cfg(test)] pub mod test`
 
 **TypeScript SDK** at `sdks/typescript/` - Client + worker runtime, package name `@workflow-engine/client`
 
@@ -122,7 +145,7 @@ bun examples/trigger.ts
 ### Key Test Utilities
 
 ```rust
-use workflow_engine::orchestrator::test::test_client;
+use workflow_engine::application::orchestrator::test::test_client;
 
 let (orchestrator, test_engine) = test_client(registry);
 test_engine.advance_time(Duration::from_secs(3600)); // instant fast-forward
@@ -278,7 +301,7 @@ let run_id = orchestrator.trigger("my_workflow", input).await?;
 let snapshot = orchestrator.get_run(run_id).await?;
 ```
 
-See inline tests in `src/orchestrator.rs` for working examples.
+See inline tests in `src/application/orchestrator.rs` for working examples.
 
 ### Building Alternative Protocol Adapters
 
@@ -344,16 +367,23 @@ To remove a workflow: remove it from the `workflows` array and redeploy the work
 - File system I/O (beyond `std::fs` in tests)
 - HTTP-specific types (keep HTTP concerns in `examples/http-server/`)
 
-Only depend on trait abstractions defined in `src/ports.rs`.
+Only depend on trait abstractions defined in `src/ports/traits.rs`.
+
+**Layer constraints**:
+- **domain/** - No dependencies on ports, adapters, or application
+- **ports/** - May depend on domain types only
+- **adapters/** - Implement port traits, may depend on domain and ports
+- **application/** - May depend on all layers
 
 ### Adding a New Adapter
 
 **Storage or Event Bus Adapter:**
 
-1. Add module to `src/` (e.g., `src/postgres.rs`)
-2. Implement required traits from `src/ports.rs` (`StateStore`, `EventPublisher`, `EventSubscriber`, etc.)
-3. Export from `src/lib.rs` if you want it available as part of the library
-4. Wire up in your composition root (e.g., `examples/http-server/src/main.rs` for HTTP, or your own entry point)
+1. Add module under `src/adapters/` (e.g., `src/adapters/postgres/`)
+2. Implement required traits from `src/ports/traits.rs` (`StateStore`, `EventPublisher`, `EventSubscriber`, etc.)
+3. Export from `src/adapters/mod.rs`
+4. Re-export from `src/lib.rs` if you want it available as part of the public API
+5. Wire up in your composition root (e.g., `examples/http-server/src/main.rs` for HTTP, or your own entry point)
 
 **Alternative Protocol Adapter (replacing HTTP):**
 

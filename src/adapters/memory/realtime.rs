@@ -1,45 +1,10 @@
-use crate::error::WorkflowError;
-use crate::ids::RunId;
+use crate::{ChannelFilter, ChannelMessage, RealtimeBus, RunId, WorkflowError};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use futures::stream::{BoxStream, StreamExt};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::RwLock;
 use tokio::sync::broadcast;
-
-// DIP: Orchestrator and Context depend on this trait, not the concrete broadcast adapter
-#[async_trait]
-pub trait RealtimeBus: Send + Sync {
-    async fn publish(
-        &self,
-        channel: &str,
-        topic: &str,
-        run_id: Option<RunId>,
-        message: serde_json::Value,
-    ) -> Result<(), WorkflowError>;
-
-    async fn subscribe(
-        &self,
-        channel: &str,
-        topics: &[&str],
-        filter: Option<ChannelFilter>,
-    ) -> Result<BoxStream<'static, ChannelMessage>, WorkflowError>;
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChannelMessage {
-    pub channel: String,
-    pub topic: String,
-    pub run_id: Option<RunId>,
-    pub data: serde_json::Value,
-    pub timestamp: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ChannelFilter {
-    pub run_id: Option<RunId>,
-}
 
 // OCP: New channel/topic combinations are created lazily — no code changes needed
 pub struct BroadcastRealtimeBus {
@@ -182,37 +147,5 @@ impl RealtimeBus for BroadcastRealtimeBus {
         };
 
         Ok(filtered)
-    }
-}
-
-// ISP: Context API wrapper provides minimal surface for workflows
-pub struct RealtimeContext<'a> {
-    pub(crate) ctx: &'a crate::Context,
-}
-
-impl RealtimeContext<'_> {
-    // SRP: Checkpointing is handled by delegating to ctx.step() — no duplication
-    pub async fn publish<T: Serialize>(
-        &self,
-        step_name: &str,
-        channel: &str,
-        topic: &str,
-        message: T,
-    ) -> Result<(), WorkflowError> {
-        let channel = channel.to_string();
-        let topic = topic.to_string();
-        let run_id = self.ctx.run_id();
-
-        self.ctx
-            .step(step_name, || async {
-                let payload = serde_json::to_value(&message)
-                    .map_err(|e| WorkflowError::Internal(e.to_string()))?;
-                self.ctx
-                    .realtime_bus
-                    .publish(&channel, &topic, Some(run_id), payload)
-                    .await?;
-                Ok(())
-            })
-            .await
     }
 }

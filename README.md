@@ -102,20 +102,39 @@ bun run build   # compiles to dist/
 ```
 workflow-engine/
 ├── Cargo.toml                    # workspace root + library package
-├── src/                          # Core workflow-engine library
+├── src/                          # Core workflow-engine library (Clean Architecture layers)
 │   ├── lib.rs                    # Public API exports
-│   ├── workflow.rs               # Workflow trait, ErasedWorkflow
-│   ├── context.rs                # Context API (step, sleep, waitForEvent, publish)
-│   ├── orchestrator.rs           # Orchestrator + test utilities
-│   ├── registry.rs               # Dynamic workflow registration
-│   ├── admin.rs                  # AdminClient for pause/resume/drain
-│   ├── remote.rs                 # RemoteHub for worker coordination
-│   ├── remote_workflow.rs        # RemoteWorkflow implementation
-│   ├── ports.rs                  # Trait definitions (StateStore, Clock, EventPublisher, etc.)
-│   ├── memory.rs                 # Built-in MemoryStateStore, MemoryEventBus, TestClock
-│   ├── error.rs                  # WorkflowError types
-│   ├── run.rs                    # RunStatus, RunSnapshot, etc.
-│   └── ...                       # Other core modules
+│   ├── domain/                   # Pure business logic
+│   │   ├── mod.rs
+│   │   ├── workflow.rs           # Workflow trait, ErasedWorkflow
+│   │   ├── context.rs            # Context API (step, sleep, waitForEvent, publish)
+│   │   ├── event.rs              # Event trait
+│   │   ├── realtime.rs           # RealtimeContext (domain API wrapper)
+│   │   └── types/                # Domain value objects
+│   │       ├── mod.rs
+│   │       ├── ids.rs            # RunId
+│   │       ├── run.rs            # RunSnapshot, RunStatus, StepRecord, etc.
+│   │       ├── error.rs          # WorkflowError
+│   │       └── retry.rs          # RetryPolicy, WorkflowConfig, BackoffStrategy
+│   ├── ports/                    # Trait abstractions (DIP)
+│   │   ├── mod.rs
+│   │   └── traits.rs             # StateStore, Clock, EventPublisher, EventSubscriber,
+│   │                             # RealtimeBus, WorkflowInvoker
+│   ├── adapters/                 # Infrastructure implementations
+│   │   ├── mod.rs
+│   │   └── memory/               # Built-in memory adapters
+│   │       ├── mod.rs
+│   │       ├── state.rs          # MemoryStateStore
+│   │       ├── event_bus.rs      # MemoryEventBus
+│   │       ├── clock.rs          # RealClock, TestClock
+│   │       └── realtime.rs       # BroadcastRealtimeBus
+│   └── application/              # Use case orchestration
+│       ├── mod.rs
+│       ├── orchestrator.rs       # Orchestrator + test utilities
+│       ├── registry.rs           # Dynamic workflow registration
+│       ├── admin.rs              # AdminClient (pause/resume/drain)
+│       ├── remote.rs             # RemoteHub for worker coordination
+│       └── remote_workflow.rs    # RemoteWorkflow implementation
 ├── examples/
 │   └── http-server/              # HTTP API example (optional)
 │       ├── src/
@@ -217,7 +236,7 @@ let run_id = orchestrator
 ### Testing a workflow (with virtual time)
 
 ```rust
-use workflow_engine::orchestrator::test::test_client;
+use workflow_engine::application::orchestrator::test::test_client;
 
 #[tokio::test]
 async fn order_is_fulfilled() {
