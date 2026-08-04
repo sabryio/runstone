@@ -1,9 +1,12 @@
 use axum::extract::{FromRef, Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::sse::{Event, KeepAlive};
+use axum::response::{IntoResponse, Response, Sse};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use futures::stream::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +21,7 @@ pub struct AppState {
     pub remote: Arc<RemoteHub>,
     pub registry: Registry,
     pub event_bus: Arc<dyn EventSubscriber>,
+    pub realtime_bus: Arc<dyn workflow_engine::RealtimeBus>,
 }
 
 impl FromRef<AppState> for Arc<Orchestrator> {
@@ -44,17 +48,25 @@ impl FromRef<AppState> for Arc<dyn EventSubscriber> {
     }
 }
 
+impl FromRef<AppState> for Arc<dyn workflow_engine::RealtimeBus> {
+    fn from_ref(state: &AppState) -> Self {
+        state.realtime_bus.clone()
+    }
+}
+
 pub fn router(
     orchestrator: Arc<Orchestrator>,
     remote: Arc<RemoteHub>,
     registry: Registry,
     event_bus: Arc<dyn EventSubscriber>,
+    realtime_bus: Arc<dyn workflow_engine::RealtimeBus>,
 ) -> Router {
     let state = AppState {
         orchestrator,
         remote,
         registry,
         event_bus,
+        realtime_bus,
     };
     Router::new()
         .route("/trigger/:workflow", post(trigger))
@@ -68,9 +80,11 @@ pub fn router(
         .route("/runs/:id/retry", post(retry))
         .route("/health", get(health))
         .route("/metrics", get(metrics))
+        .route("/channels/:channel/subscribe", get(subscribe_channel))
         .route("/internal/lease/:workflow", get(lease))
         .route("/internal/complete/:run_id", post(complete))
         .route("/internal/events/*event_name", get(wait_event))
+        .route("/internal/realtime/publish", post(realtime_publish))
         .route("/internal/workers", post(register_worker))
         .route("/internal/fetch/:run_id", post(execute_fetch))
         .route("/internal/workers/:worker_id", delete(unregister_worker))
@@ -599,4 +613,78 @@ async fn execute_fetch(
         .map_err(ApiWrap)?;
 
     Ok(Json(response))
+}
+
+// ── Realtime SSE subscription ────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct RealtimePublishRequest {
+    channel: String,
+    topic: String,
+    run_id: String,
+    message: serde_json::Value,
+}
+
+/// Called by TypeScript workers to publish realtime updates via the engine's RealtimeBus.
+/// POST /internal/realtime/publish
+async fn realtime_publish(
+    State(realtime_bus): State<Arc<dyn workflow_engine::RealtimeBus>>,
+    Json(req): Json<RealtimePublishRequest>,
+) -> Result<StatusCode, ApiWrap<WorkflowError>> {
+    let run_id = RunId::from_str(&req.run_id).map_err(|_| {
+        ApiWrap(WorkflowError::InvalidInput {
+            workflow: "*".to_string(),
+            reason: format!("invalid run_id: {}", req.run_id),
+        })
+    })?;
+
+    realtime_bus
+        .publish(&req.channel, &req.topic, Some(run_id), req.message)
+        .await
+        .map_err(ApiWrap)?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct SubscribeQuery {
+    topics: String,
+    run_id: Option<String>,
+}
+
+/// SSE endpoint for subscribing to realtime channel updates.
+/// GET /channels/:channel/subscribe?topics=progress,completed&run_id=xxx
+async fn subscribe_channel(
+    State(realtime_bus): State<Arc<dyn workflow_engine::RealtimeBus>>,
+    Path(channel): Path<String>,
+    Query(params): Query<SubscribeQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiWrap<WorkflowError>> {
+    let topics: Vec<&str> = params.topics.split(',').map(|s| s.trim()).collect();
+
+    let filter = params
+        .run_id
+        .as_deref()
+        .map(RunId::from_str)
+        .transpose()
+        .map_err(|_| {
+            ApiWrap(WorkflowError::InvalidInput {
+                workflow: "*".to_string(),
+                reason: "invalid run_id format".to_string(),
+            })
+        })?
+        .map(|run_id| workflow_engine::ChannelFilter {
+            run_id: Some(run_id),
+        });
+
+    let stream = realtime_bus
+        .subscribe(&channel, &topics, filter)
+        .await
+        .map_err(ApiWrap)?;
+
+    let sse_stream = stream.map(|msg| {
+        let json = serde_json::to_string(&msg).unwrap_or_else(|_| "{}".to_string());
+        Ok(Event::default().data(json))
+    });
+
+    Ok(Sse::new(sse_stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }

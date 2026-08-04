@@ -2,7 +2,8 @@ use crate::error::WorkflowError;
 use crate::event::Event;
 use crate::ids::RunId;
 use crate::invoker::WorkflowInvoker;
-use crate::ports::{Clock, EventPublisher, EventSubscriber, StateStore};
+use crate::ports::{Clock, EventPublisher, EventSubscriber, RealtimeBus, StateStore};
+use crate::realtime::RealtimeContext;
 use crate::retry::JoinPolicy;
 use crate::run::StepRecord;
 use chrono::Utc;
@@ -24,6 +25,7 @@ pub struct Context {
     subscriber: Arc<dyn EventSubscriber>,
     invoker: Arc<dyn WorkflowInvoker>,
     clock: Arc<dyn Clock>,
+    pub(crate) realtime_bus: Arc<dyn RealtimeBus>,
 }
 
 impl Context {
@@ -34,6 +36,7 @@ impl Context {
         subscriber: Arc<dyn EventSubscriber>,
         invoker: Arc<dyn WorkflowInvoker>,
         clock: Arc<dyn Clock>,
+        realtime_bus: Arc<dyn RealtimeBus>,
     ) -> Self {
         Self {
             run_id,
@@ -42,11 +45,16 @@ impl Context {
             subscriber,
             invoker,
             clock,
+            realtime_bus,
         }
     }
 
     pub fn run_id(&self) -> RunId {
         self.run_id
+    }
+
+    pub fn realtime(&self) -> RealtimeContext<'_> {
+        RealtimeContext { ctx: self }
     }
 
     /// Checkpointed unit of work. On replay (crash/retry), a cached result is

@@ -59,6 +59,11 @@ impl Clock for RealClock {
         tokio::time::sleep(duration).await;
     }
 }
+
+// Re-export RealtimeBus from the realtime module to keep ports as the trait collection
+pub use crate::realtime::RealtimeBus;
+
+/// ISP: PublishEvent is orthogonal to SubscribeEvent (the orchestrator publishes;
 /// only the engine worker subscribes) — no implementer is forced into the
 /// other half of what would otherwise be one fat EventBus trait.
 #[async_trait]

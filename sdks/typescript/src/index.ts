@@ -8,3 +8,5 @@ export { isTerminal } from "./wire.js";
 export { createWorker } from "./worker.js";
 export type { Worker, WorkerOptions } from "./worker.js";
 export { workflowRunFailed } from "./events.js";
+export { defineChannel, subscribe } from "./realtime.js";
+export type { ChannelDefinition, ChannelMessage, SubscribeOptions } from "./realtime.js";

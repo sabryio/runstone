@@ -1,7 +1,7 @@
 use crate::registry::Registry;
 use crate::{
-    Clock, Context, EventPublisher, EventSubscriber, Paginated, RealClock, RunFilter, RunId,
-    RunSnapshot, RunStatus, StateStore, StepRecord, WorkflowError, WorkflowInvoker,
+    Clock, Context, EventPublisher, EventSubscriber, Paginated, RealClock, RealtimeBus, RunFilter,
+    RunId, RunSnapshot, RunStatus, StateStore, StepRecord, WorkflowError, WorkflowInvoker,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -19,6 +19,7 @@ pub struct Orchestrator {
     publisher: Arc<dyn EventPublisher>,
     subscriber: Arc<dyn EventSubscriber>,
     clock: Arc<dyn Clock>,
+    realtime_bus: Arc<dyn RealtimeBus>,
     pub(crate) running: Arc<Mutex<HashMap<RunId, AbortHandle>>>,
     /// Active-run count per workflow name — enforces WorkflowConfig::concurrency_limit.
     active_counts: Arc<Mutex<HashMap<String, u32>>>,
@@ -34,8 +35,16 @@ impl Orchestrator {
         store: Arc<dyn StateStore>,
         publisher: Arc<dyn EventPublisher>,
         subscriber: Arc<dyn EventSubscriber>,
+        realtime_bus: Arc<dyn RealtimeBus>,
     ) -> Arc<Self> {
-        Self::with_clock(registry, store, publisher, subscriber, Arc::new(RealClock))
+        Self::with_clock(
+            registry,
+            store,
+            publisher,
+            subscriber,
+            realtime_bus,
+            Arc::new(RealClock),
+        )
     }
 
     /// LSP: identical to `new`, but with an injected Clock — TestClock is a
@@ -46,6 +55,7 @@ impl Orchestrator {
         store: Arc<dyn StateStore>,
         publisher: Arc<dyn EventPublisher>,
         subscriber: Arc<dyn EventSubscriber>,
+        realtime_bus: Arc<dyn RealtimeBus>,
         clock: Arc<dyn Clock>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -54,6 +64,7 @@ impl Orchestrator {
             publisher,
             subscriber,
             clock,
+            realtime_bus,
             running: Arc::new(Mutex::new(HashMap::new())),
             active_counts: Arc::new(Mutex::new(HashMap::new())),
             paused: Arc::new(Mutex::new(std::collections::HashSet::new())),
@@ -315,6 +326,7 @@ impl Orchestrator {
         let store = self.store.clone();
         let publisher = self.publisher.clone();
         let subscriber = self.subscriber.clone();
+        let realtime_bus = self.realtime_bus.clone();
         let this = self.clone();
         let running = self.running.clone();
         let active_counts = self.active_counts.clone();
@@ -329,6 +341,7 @@ impl Orchestrator {
                 subscriber,
                 Arc::new(this.clone()) as Arc<dyn WorkflowInvoker>,
                 clock,
+                realtime_bus,
             );
 
             let _ = store.set_status(run_id, RunStatus::Running).await;
@@ -449,6 +462,7 @@ impl WorkflowInvoker for Orchestrator {
             self.subscriber.clone(),
             Arc::new(self.clone()) as Arc<dyn WorkflowInvoker>,
             self.clock.clone(),
+            self.realtime_bus.clone(),
         );
         let output = def.run_erased(ctx, input).await?;
         self.store
@@ -543,10 +557,17 @@ pub mod test {
     pub fn test_client(registry: Registry) -> (Arc<Orchestrator>, TestEngine) {
         let store = MemoryStateStore::new();
         let bus = MemoryEventBus::new();
+        let realtime = crate::BroadcastRealtimeBus::new();
         let clock = TestClock::new();
 
-        let orchestrator =
-            Orchestrator::with_clock(registry, store.clone(), bus.clone(), bus, clock.clone());
+        let orchestrator = Orchestrator::with_clock(
+            registry,
+            store.clone(),
+            bus.clone(),
+            bus,
+            Arc::new(realtime),
+            clock.clone(),
+        );
 
         (orchestrator, TestEngine { store, clock })
     }

@@ -66,6 +66,7 @@ pub mod event;
 pub mod ids;
 pub mod invoker;
 pub mod ports;
+pub mod realtime;
 pub mod retry;
 pub mod run;
 pub mod workflow;
@@ -86,7 +87,10 @@ pub use error::WorkflowError;
 pub use event::Event;
 pub use ids::RunId;
 pub use invoker::WorkflowInvoker;
-pub use ports::{Clock, EventPublisher, EventSubscriber, RealClock, RunReader, StateStore};
+pub use ports::{
+    Clock, EventPublisher, EventSubscriber, RealClock, RealtimeBus, RunReader, StateStore,
+};
+pub use realtime::{BroadcastRealtimeBus, ChannelFilter, ChannelMessage, RealtimeContext};
 pub use retry::{BackoffStrategy, JoinPolicy, RetryPolicy, WorkflowConfig};
 pub use run::{
     EngineMetrics, FetchRequest, FetchResponse, Paginated, RunFailedError, RunFailedPayload,

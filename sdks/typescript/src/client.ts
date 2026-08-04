@@ -30,6 +30,8 @@ export interface RunQuery {
 }
 
 export interface WorkflowClient {
+  readonly url: string;
+
   trigger<In, Out>(
     def: WorkflowDefinition<In, Out>,
     input: In,
@@ -61,6 +63,10 @@ export interface WorkflowClient {
  */
 class HttpWorkflowClient implements WorkflowClient {
   constructor(private readonly baseUrl: string) { }
+
+  get url(): string {
+    return this.baseUrl;
+  }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(`${this.baseUrl}${path}`, {

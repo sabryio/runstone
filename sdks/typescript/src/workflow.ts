@@ -159,4 +159,34 @@ export interface Context {
     json<T = unknown>(): T;
   }>;
   log(message: string): void;
+
+  /**
+   * Realtime streaming API — publish updates to channels that clients can subscribe to.
+   * All publishes are checkpointed as steps (idempotent on retry).
+   */
+  realtime: {
+    /**
+     * Publishes a message to a channel topic. Checkpointed as a step — safe on retry.
+     * 
+     * @example
+     * ```typescript
+     * const taskProgress = defineChannel({
+     *   name: "task-progress",
+     *   topics: {
+     *     started: { schema: z.object({ taskId: z.string() }) },
+     *   },
+     * });
+     * 
+     * await ctx.realtime.publish("notify-start", "task-progress", "started", {
+     *   taskId: input.taskId,
+     * });
+     * ```
+     */
+    publish<T>(
+      stepName: string,
+      channel: string,
+      topic: string,
+      message: T,
+    ): Promise<void>;
+  };
 }

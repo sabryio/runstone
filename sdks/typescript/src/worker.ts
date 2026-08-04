@@ -232,6 +232,31 @@ function makeContext(
       stepCache.set(name, response);
       return makeFetchHandle(response);
     },
+
+    realtime: {
+      async publish<T>(stepName: string, channel: string, topic: string, message: T): Promise<void> {
+        // Wrap in ctx.step() for checkpointing — safe on retry (idempotent).
+        await context.step(stepName, async () => {
+          // POST to engine to publish via RealtimeBus (server-side broadcast)
+          const res = await fetch(`${baseUrl}/internal/realtime/publish`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              channel,
+              topic,
+              run_id: runId,
+              message,
+            }),
+          });
+
+          if (!res.ok) {
+            throw new Error(`realtime.publish failed: ${res.status} ${await res.text()}`);
+          }
+
+          return null;
+        });
+      },
+    },
   };
 
   return context;
