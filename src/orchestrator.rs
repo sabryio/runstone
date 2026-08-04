@@ -61,7 +61,7 @@ impl Orchestrator {
         })
     }
 
-    pub fn registered_workflows(&self) -> Vec<&'static str> {
+    pub fn registered_workflows(&self) -> Vec<String> {
         self.registry.names()
     }
 
@@ -176,10 +176,8 @@ impl Orchestrator {
         self.publisher.publish(name, payload.clone()).await?;
         for sub in self.registry.subscribers_for(name) {
             let input = (sub.map)(payload.clone());
-            // Fan-out is best-effort: one subscriber failing to trigger
-            // doesn't block delivery to the others.
-            if let Err(e) = self.trigger(sub.workflow, input).await {
-                tracing::error!(event = name, workflow = sub.workflow, error = %e, "subscriber trigger failed");
+            if let Err(e) = self.trigger(&sub.workflow, input).await {
+                tracing::error!(event = name, workflow = %sub.workflow, error = %e, "subscriber trigger failed");
             }
         }
         Ok(())
@@ -463,10 +461,16 @@ pub mod test {
         type Input = SleepyInput;
         type Output = SleepyOutput;
 
-        fn run(&self, ctx: crate::Context, input: Self::Input) -> futures::future::BoxFuture<'static, Result<Self::Output, crate::WorkflowError>> {
+        fn run(
+            &self,
+            ctx: crate::Context,
+            input: Self::Input,
+        ) -> futures::future::BoxFuture<'static, Result<Self::Output, crate::WorkflowError>>
+        {
             Box::pin(async move {
                 let a: i32 = ctx.step("step-a", || async { Ok(1) }).await?;
-                ctx.sleep("wait", std::time::Duration::from_secs(input.seconds)).await?;
+                ctx.sleep("wait", std::time::Duration::from_secs(input.seconds))
+                    .await?;
                 let b: i32 = ctx.step("step-b", || async { Ok(2) }).await?;
                 Ok(SleepyOutput { a, b })
             })
@@ -531,7 +535,10 @@ pub mod test {
         // Let step-a finish and the task settle into ctx.sleep before mocking
         // step-b — mocking must happen before the real step-b closure runs.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        test_engine.mock_step::<i32>(run_id, "step-b", Ok(99)).await.unwrap();
+        test_engine
+            .mock_step::<i32>(run_id, "step-b", Ok(99))
+            .await
+            .unwrap();
         test_engine.advance_time(std::time::Duration::from_secs(1));
 
         let mut snapshot = orchestrator.get_run(run_id).await.unwrap();
@@ -547,7 +554,10 @@ pub mod test {
             crate::RunStatus::Completed { output } => {
                 let out: SleepyOutput = serde_json::from_value(output).unwrap();
                 assert_eq!(out.a, 1, "step-a should have run for real");
-                assert_eq!(out.b, 99, "step-b should have returned the MOCKED value, not the real 2");
+                assert_eq!(
+                    out.b, 99,
+                    "step-b should have returned the MOCKED value, not the real 2"
+                );
             }
             other => panic!("expected Completed, got {other:?}"),
         }

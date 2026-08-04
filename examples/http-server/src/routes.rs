@@ -1,18 +1,21 @@
 use axum::extract::{FromRef, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
-use workflow_engine::{AdminClient, Orchestrator, RemoteHub, RunFilter, RunId, WorkflowError};
+use workflow_engine::{
+    AdminClient, Orchestrator, Registry, RemoteHub, RunFilter, RunId, WorkflowError,
+};
 
 #[derive(Clone)]
 pub struct AppState {
     pub orchestrator: Arc<Orchestrator>,
     pub remote: Arc<RemoteHub>,
+    pub registry: Registry,
 }
 
 impl FromRef<AppState> for Arc<Orchestrator> {
@@ -27,10 +30,21 @@ impl FromRef<AppState> for Arc<RemoteHub> {
     }
 }
 
-pub fn router(orchestrator: Arc<Orchestrator>, remote: Arc<RemoteHub>) -> Router {
+impl FromRef<AppState> for Registry {
+    fn from_ref(state: &AppState) -> Self {
+        state.registry.clone()
+    }
+}
+
+pub fn router(
+    orchestrator: Arc<Orchestrator>,
+    remote: Arc<RemoteHub>,
+    registry: Registry,
+) -> Router {
     let state = AppState {
         orchestrator,
         remote,
+        registry,
     };
     Router::new()
         .route("/trigger/:workflow", post(trigger))
@@ -45,6 +59,8 @@ pub fn router(orchestrator: Arc<Orchestrator>, remote: Arc<RemoteHub>) -> Router
         .route("/metrics", get(metrics))
         .route("/internal/lease/:workflow", get(lease))
         .route("/internal/complete/:run_id", post(complete))
+        .route("/internal/workers", post(register_worker))
+        .route("/internal/workers/:worker_id", delete(unregister_worker))
         .route("/admin/pause/:workflow", post(pause_workflow))
         .route("/admin/resume/:workflow", post(resume_workflow))
         .route("/admin/drain", post(drain))
@@ -306,7 +322,7 @@ async fn retry(
 #[derive(Serialize)]
 struct HealthResponse {
     status: &'static str,
-    workflows: Vec<&'static str>,
+    workflows: Vec<String>,
 }
 
 async fn health(State(orch): State<Arc<Orchestrator>>) -> Json<HealthResponse> {
@@ -314,6 +330,46 @@ async fn health(State(orch): State<Arc<Orchestrator>>) -> Json<HealthResponse> {
         status: "ok",
         workflows: orch.registered_workflows(),
     })
+}
+
+// ── Worker registration ───────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct RegisterWorkerRequest {
+    /// Stable identifier for this worker process (e.g. hostname + PID).
+    worker_id: String,
+    /// Names of the workflows this worker can execute.
+    workflows: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct RegisterWorkerResponse {
+    registered: Vec<String>,
+}
+
+/// Called by a worker on startup to announce the workflows it can execute.
+/// Dynamically registers each workflow as a RemoteWorkflow in the engine —
+/// no Rust code changes or server restarts needed to add new workflows.
+async fn register_worker(
+    State(hub): State<Arc<RemoteHub>>,
+    State(registry): State<Registry>,
+    Json(req): Json<RegisterWorkerRequest>,
+) -> Result<Json<RegisterWorkerResponse>, ApiWrap<WorkflowError>> {
+    let names = req.workflows.clone();
+    hub.register_worker(req.worker_id, req.workflows, &registry);
+    tracing::info!(workflows = ?names, "worker registered workflows");
+    Ok(Json(RegisterWorkerResponse { registered: names }))
+}
+
+/// Called by a worker on graceful shutdown to deregister its workflows.
+/// If no other worker covers a workflow, it is removed from the registry.
+async fn unregister_worker(
+    State(hub): State<Arc<RemoteHub>>,
+    State(registry): State<Registry>,
+    Path(worker_id): Path<String>,
+) -> StatusCode {
+    hub.unregister_worker(&worker_id, &registry);
+    StatusCode::NO_CONTENT
 }
 
 fn parse_run_id(raw: &str) -> Result<RunId, ApiWrap<WorkflowError>> {

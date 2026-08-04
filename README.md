@@ -41,23 +41,22 @@ worker) available today.
 Single `workflow-engine` crate containing:
 - **Workflow & Context API** - `Workflow` trait, `Context` for step execution, checkpointing
 - **Orchestrator** - Dispatch, retry, timeout, concurrency control, cancellation
-- **Registry** - Workflow and event subscription registration
+- **Registry** - Dynamic workflow registration (workers register on connect)
 - **Admin Client** - Pause/resume workflows, drain engine, dead-letter management
-- **Remote workflows** - `RemoteHub`/`RemoteWorkflow` for TypeScript-executed workflows
+- **Remote workflows** - `RemoteHub` for language-agnostic worker coordination
 - **Built-in adapters** - `MemoryStateStore`, `MemoryEventBus` (in-memory durability)
 - **Test utilities** - `TestClock`, `TestEngine` with `advance_time`, `assert_step_ran`, `mock_step`
 
 Key dependencies: `tokio` 1 (full), `serde`/`serde_json`, `thiserror`, `chrono`, `uuid` 1.10 (pinned), `futures`, `async-trait`, `tokio-stream`
 
 **HTTP Example** (`examples/http-server`):
-- Axum 0.7 routes showing one way to expose the engine over HTTP
-- Example workflows: `OnboardUser`, `FlakyTask`
-- **Not required** - the core library can be embedded in-process without HTTP
+- Axum 0.7 server exposing the engine over HTTP
+- Starts with empty registry — workflows registered dynamically when workers connect
+- **Not required** — the core library can be embedded in-process without HTTP
 
 **TypeScript SDK** (`sdks/typescript`, package `@workflow-engine/client`):
 `zod` for schema validation, TypeScript 5.5+, ES2022/ESNext modules. No
-runtime dependency beyond `zod` — `fetch` and `AbortController` are used
-directly.
+runtime dependency beyond `zod` — `fetch` and `AbortController` used directly.
 
 ## Quick Start
 
@@ -71,15 +70,19 @@ directly.
 ```bash
 cargo run --bin http-server
 # workflow-engine listening on :8080
+# Registry starts empty — workflows register when workers connect
 ```
-
-This starts the HTTP example server with three workflows: `onboard_user`,
-`flaky_task` (Rust-native), and `send_invoice` (delegated to a TS worker).
-`user.signed_up` event is subscribed to `onboard_user`.
 
 ```bash
 curl http://localhost:8080/health
-# {"status":"ok","workflows":["send_invoice","onboard_user","flaky_task"]}
+# {"status":"ok","workflows":[]}   ← empty until a worker connects
+
+# In another terminal, start a worker:
+bun sdks/typescript/examples/worker-demo.ts
+
+# Now health shows registered workflows:
+curl http://localhost:8080/health
+# {"status":"ok","workflows":["send_invoice","process_refund"]}
 ```
 
 ### Build the TypeScript SDK
@@ -129,39 +132,34 @@ workflow-engine/
         └── worker-demo.ts        # Full TS worker
 ```
 
-## Architecture Overview
+## How It Works
 
-Single-crate library design with clean separation of concerns:
+The Rust server starts empty — no workflow definitions in Rust code. Workers connect and announce their capabilities; the engine registers them automatically.
 
 ```
-workflow-engine (library crate)
-├── Workflow trait + Context API
-├── Orchestrator (core engine logic)
-├── Built-in adapters (MemoryStateStore, MemoryEventBus)
-├── Port traits (StateStore, Clock, EventPublisher, etc.)
-└── Test utilities (TestClock, TestEngine)
+TypeScript worker            Rust engine
+─────────────────            ───────────
+worker.start()
+  POST /internal/workers  →  register send_invoice, process_refund
+  GET /internal/lease/…   →  long-poll for next run
 
-examples/http-server (optional)
-└── Axum routes exposing the engine over HTTP
+client.trigger(sendInvoice)
+                          →  engine creates run, enqueues to worker
+  GET /internal/lease/…   ←  leases the run
+  executes handler
+  POST /internal/complete →  engine marks run completed
+
+worker.stop()
+  DELETE /internal/workers/:id  →  engine unregisters workflows
 ```
 
-**Key design principle**: The core `workflow-engine` library has **zero HTTP dependencies**. 
-HTTP is just one example adapter. You can:
-- Embed the orchestrator in-process (see test examples below)
-- Build a CLI tool
-- Expose via gRPC
-- Trigger from message queues (Kafka, RabbitMQ)
-- Deploy as AWS Lambda functions
-
-The `memory` module provides built-in `MemoryStateStore` and `MemoryEventBus` 
-implementations. For production with persistent storage, implement the `StateStore` 
-and `EventPublisher`/`EventSubscriber` traits with your own Postgres/Redis adapters.
+Workers written in any language can participate — as long as they implement the lease/complete HTTP protocol.
 
 ## Usage — Rust
 
 ### Embedded (no HTTP)
 
-Define a workflow and use the orchestrator in-process:
+The engine can run entirely in-process — no HTTP server needed:
 
 ```rust
 use workflow_engine::{
@@ -173,51 +171,39 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct OnboardUserInput { pub user_id: String }
+pub struct ProcessInput { pub order_id: String }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct OnboardUserOutput { pub profile_id: String }
+pub struct ProcessOutput { pub status: String }
 
-pub struct OnboardUser;
+pub struct ProcessOrder;
 
-impl Workflow for OnboardUser {
-    const NAME: &'static str = "onboard_user";
-    type Input = OnboardUserInput;
-    type Output = OnboardUserOutput;
+impl Workflow for ProcessOrder {
+    const NAME: &'static str = "process_order";
+    type Input = ProcessInput;
+    type Output = ProcessOutput;
 
     fn run(&self, ctx: Context, input: Self::Input)
         -> BoxFuture<'static, Result<Self::Output, WorkflowError>>
     {
         Box::pin(async move {
-            let profile_id: String = ctx
-                .step("create-profile", || async {
-                    Ok(format!("profile_{}", input.user_id))
-                })
-                .await?;
-
-            ctx.step("send-welcome-email", || async {
-                ctx.log("would send welcome email");
-                Ok::<(), WorkflowError>(())
-            })
-            .await?;
-
-            Ok(OnboardUserOutput { profile_id })
+            ctx.step("validate", || async { Ok(()) }).await?;
+            ctx.step("charge", || async { Ok(()) }).await?;
+            Ok(ProcessOutput { status: "fulfilled".into() })
         })
     }
 }
 
-// Wire up the engine (no HTTP needed)
+// No HTTP needed — use directly in-process
 let mut registry = Registry::new();
-registry.register(OnboardUser);
-registry.subscribe("user.signed_up", "onboard_user", |payload| payload);
+registry.register(ProcessOrder);
 
 let store = MemoryStateStore::new();
 let bus = MemoryEventBus::new();
 let orchestrator = Arc::new(Orchestrator::new(registry, store, bus.clone(), bus));
 
-// Trigger directly (no HTTP request)
 let run_id = orchestrator
-    .trigger("onboard_user", serde_json::json!({ "user_id": "u1" }))
+    .trigger("process_order", serde_json::json!({ "order_id": "o123" }))
     .await
     .unwrap();
 ```
@@ -228,50 +214,27 @@ let run_id = orchestrator
 use workflow_engine::orchestrator::test::test_client;
 
 #[tokio::test]
-async fn onboarding_completes() {
+async fn order_is_fulfilled() {
     let mut registry = Registry::new();
-    registry.register(OnboardUser);
+    registry.register(ProcessOrder);
     let (orchestrator, test_engine) = test_client(registry);
 
     let run_id = orchestrator
-        .trigger("onboard_user", serde_json::json!({ "user_id": "u1" }))
+        .trigger("process_order", serde_json::json!({ "order_id": "o1" }))
         .await
         .unwrap();
 
-    test_engine.assert_step_ran(run_id, "create-profile").await;
+    test_engine.assert_step_ran(run_id, "validate").await;
+    test_engine.assert_step_ran(run_id, "charge").await;
 }
 ```
 
 ## Usage — TypeScript
 
-### Trigger and wait on a Rust-executed workflow
+### Define and run workflows entirely in TypeScript
 
-```typescript
-import { createWorkflowClient, defineWorkflow, defineEvent } from "@workflow-engine/client";
-import { z } from "zod";
-
-// Mirrors examples/http-server/src/workflows/onboard_user.rs — name + schemas must match.
-const onboardUser = defineWorkflow({
-  name: "onboard_user",
-  input: z.object({ user_id: z.string() }),
-  output: z.object({ profile_id: z.string() }),
-  handler: async () => { throw new Error("executed by the Rust engine, not this SDK"); },
-});
-
-const userSignedUp = defineEvent("user.signed_up", z.object({ user_id: z.string() }));
-
-const client = createWorkflowClient({ url: "http://localhost:8080" });
-
-const run = await client.trigger(onboardUser, { user_id: "u_ts_456" });
-const result = await run.wait({ timeoutMs: 5000 }); // typed: { profile_id: string }
-
-await client.publish(userSignedUp, { user_id: "u_ts_456" }); // fans out to onboard_user
-```
-
-### Run a workflow entirely in TypeScript
-
-`send_invoice` has **no Rust handler** — it's registered as a `RemoteWorkflow`
-in `main.rs` and executed by whichever process polls for it:
+The Rust server starts empty. Workers register their workflows on connect — no
+Rust code needed to add new workflows:
 
 ```typescript
 import { createWorkflowClient, createWorker, defineWorkflow } from "@workflow-engine/client";
@@ -282,29 +245,52 @@ const sendInvoice = defineWorkflow({
   input: z.object({ customer: z.string(), amount: z.number() }),
   output: z.object({ invoice_id: z.string(), sent_to: z.string() }),
   handler: async (ctx, input) => {
+    ctx.log(`invoicing ${input.customer} for ${input.amount}`);
     const invoiceId = await ctx.step("create-invoice", async () => `inv_${Date.now()}`);
-    await ctx.step("send-email", async () => ctx.log(`emailing ${input.customer}`));
+    await ctx.step("send-email", async () => {
+      ctx.log(`emailing invoice ${invoiceId} to ${input.customer}`);
+    });
     return { invoice_id: invoiceId, sent_to: input.customer };
   },
 });
 
-const client = createWorkflowClient({ url: "http://localhost:8080" });
+// Worker auto-registers send_invoice with the engine on start()
 const worker = createWorker({ url: "http://localhost:8080", workflows: [sendInvoice] });
-worker.start();
+await worker.start();
 
+// Client triggers — fully typed, no stubs, no throwing placeholders
+const client = createWorkflowClient({ url: "http://localhost:8080" });
 const run = await client.trigger(sendInvoice, { customer: "Acme Pharmacy", amount: 249.5 });
-const result = await run.wait({ timeoutMs: 10000 }); // executed by the TS worker above
+const result = await run.wait({ timeoutMs: 10_000 });
+// result: { invoice_id: "inv_...", sent_to: "Acme Pharmacy" }
 
-await worker.stop(); // aborts the in-flight long-poll immediately, doesn't wait it out
+await worker.stop(); // unregisters from engine
 ```
 
-Run either example directly:
+### Client-only usage (trigger without running a worker)
+
+When you only need to trigger or query workflows registered by another process,
+omit the handler — no stub needed:
+
+```typescript
+// Schema-only definition — for typed trigger() calls only
+const sendInvoice = defineWorkflow({
+  name: "send_invoice",
+  input: z.object({ customer: z.string(), amount: z.number() }),
+  output: z.object({ invoice_id: z.string(), sent_to: z.string() }),
+});
+
+const client = createWorkflowClient({ url: "http://localhost:8080" });
+const run = await client.trigger(sendInvoice, { customer: "Acme Pharmacy", amount: 249.5 });
+const result = await run.wait({ timeoutMs: 5_000 });
+```
+
+Run the full example:
 
 ```bash
 cd sdks/typescript
-bunx tsc examples/worker-demo.ts --outDir examples-dist \
-  --module ESNext --target ES2022 --moduleResolution Bundler --esModuleInterop --skipLibCheck
-bun examples-dist/worker-demo.js
+bun examples/worker-demo.ts   # worker + client in one process
+bun examples/trigger.ts       # client-only (requires worker already running)
 ```
 
 ## API Endpoints

@@ -26,9 +26,9 @@ workflow-engine/
 
 Single library crate with HTTP example:
 
-- **src/** - Core `workflow-engine` library containing all orchestration logic, traits, built-in memory adapters, and test utilities
-- **examples/http-server/** - Reference implementation showing HTTP API usage (Axum routes, example workflows)
-- **tests/** - Integration tests using the in-process test harness
+- **src/** - Core `workflow-engine` library: orchestration, built-in memory adapters, test utilities
+- **examples/http-server/** - HTTP server exposing the engine. Starts with empty registry — workflows register dynamically when workers connect.
+- **tests/** - Inline in `src/orchestrator.rs` under `#[cfg(test)]`
 
 **TypeScript SDK** at `sdks/typescript/` - Client + worker runtime, package name `@workflow-engine/client`
 
@@ -103,27 +103,19 @@ bun run build
 # Run tests
 bun test
 
-# Run example: trigger workflow
-bunx tsc examples/trigger.ts --outDir examples-dist \
-  --module ESNext --target ES2022 --moduleResolution Bundler \
-  --esModuleInterop --skipLibCheck
-bun examples-dist/trigger.js
+# Run full worker+client example
+bun examples/worker-demo.ts
 
-# Run example: TS worker executing send_invoice
-bunx tsc examples/worker-demo.ts --outDir examples-dist \
-  --module ESNext --target ES2022 --moduleResolution Bundler \
-  --esModuleInterop --skipLibCheck
-bun examples-dist/worker-demo.js
+# Run client-only example (requires worker already running)
+bun examples/trigger.ts
 ```
 
 ## Testing Strategy
 
-### Testing Strategy
-
 ### Rust Tests
 
 - **Unit tests**: Inline with implementation (`#[cfg(test)] mod tests { }`)
-- **Integration tests**: Inline in `src/orchestrator.rs` using `TestClock` and `TestEngine`
+- **Integration tests**: Inline in `src/orchestrator.rs` under `#[cfg(test)] pub mod test`
 - **Test harness**: `orchestrator::test::test_client()` for in-process testing with virtual clock
 - All tests must pass before merging: `cargo test --workspace`
 
@@ -168,47 +160,45 @@ test_engine.mock_step(run_id, "step-name", value).await;
 
 ## Workflow Implementation
 
-### Using the Engine In-Process (No HTTP)
+### TypeScript (primary pattern)
 
-The engine can be embedded directly in any Rust application:
+Define workflows in TypeScript with real handlers. No Rust code needed:
 
-```rust
-use workflow_engine::{
-    memory::{MemoryEventBus, MemoryStateStore},
-    Orchestrator, Registry,
-};
-use std::sync::Arc;
+```typescript
+import { defineWorkflow, createWorker } from "@workflow-engine/client";
+import { z } from "zod";
 
-// Register workflows
-let mut registry = Registry::new();
-registry.register(MyWorkflow);
+const myWorkflow = defineWorkflow({
+  name: "my_workflow",
+  input: z.object({ id: z.string() }),
+  output: z.object({ result: z.string() }),
+  handler: async (ctx, input) => {
+    const result = await ctx.step("process", async () => {
+      return `processed ${input.id}`;
+    });
+    return { result };
+  },
+});
 
-// Wire up adapters (no HTTP needed)
-let store = MemoryStateStore::new();
-let bus = MemoryEventBus::new();
-let orchestrator = Arc::new(Orchestrator::new(registry, store, bus.clone(), bus));
-
-// Trigger directly (no HTTP request)
-let run_id = orchestrator.trigger("my_workflow", input).await?;
-
-// Poll for completion
-let snapshot = orchestrator.get_run(run_id).await?;
+// Auto-registers with the engine on start()
+const worker = createWorker({ url: "http://localhost:8080", workflows: [myWorkflow] });
+await worker.start();
 ```
 
-This is exactly how tests work - see inline tests in `src/orchestrator.rs` and `orchestrator::test::test_client()`.
+### Rust (in-process / library embedding)
 
-### Rust Workflow Pattern
+For embedding the engine directly in a Rust application without HTTP:
 
 ```rust
-use domain::{Context, Workflow, WorkflowError};
+use workflow_engine::{Context, Workflow, WorkflowError};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct MyInput { /* fields */ }
+pub struct MyInput { pub id: String }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct MyOutput { /* fields */ }
+pub struct MyOutput { pub result: String }
 
 pub struct MyWorkflow;
 
@@ -221,58 +211,18 @@ impl Workflow for MyWorkflow {
         -> BoxFuture<'static, Result<Self::Output, WorkflowError>>
     {
         Box::pin(async move {
-            let result = ctx.step("step-name", || async {
-                // step implementation
-                Ok(value)
+            let result = ctx.step("process", || async {
+                Ok(format!("processed {}", input.id))
             }).await?;
-            
-            Ok(MyOutput { /* ... */ })
+            Ok(MyOutput { result })
         })
     }
 }
 ```
 
-### Registration Pattern (in `examples/http-server/src/main.rs` for HTTP, or your own composition root)
-
-```rust
-let mut registry = Registry::new();
-registry.register(MyWorkflow);
-
-// Event subscription (fan-out)
-registry.subscribe("event.name", "my_workflow", |payload| payload);
-
-// Remote workflow (TS-executed)
-registry.register(RemoteWorkflow::new("ts_workflow", remote_hub.clone()));
-```
-
-**Note**: You don't need to use `examples/http-server/src/main.rs` - it's just a reference implementation showing HTTP usage. Create your own composition root for CLI, gRPC, message queue, or in-process usage.
-
-### TypeScript Workflow Pattern
-
-```typescript
-import { defineWorkflow } from "@workflow-engine/client";
-import { z } from "zod";
-
-const myWorkflow = defineWorkflow({
-  name: "my_workflow",
-  input: z.object({ /* schema */ }),
-  output: z.object({ /* schema */ }),
-  handler: async (ctx, input) => {
-    const result = await ctx.step("step-name", async () => {
-      // step implementation
-      return value;
-    });
-    
-    return { /* output */ };
-  },
-});
-```
-
 ## API Surface
 
-**Note**: This section describes the HTTP API provided by `api-http` + `server`. If you're using the engine in-process, call `Orchestrator` methods directly instead (see "Using the Engine In-Process" above).
-
-All HTTP routes in `crates/api-http/src/routes.rs`:
+All HTTP routes defined in `examples/http-server/src/routes.rs`.
 
 ### Workflow Execution
 
@@ -298,7 +248,9 @@ All HTTP routes in `crates/api-http/src/routes.rs`:
 
 ### Internal (Worker Communication)
 
-- `GET /internal/lease/:workflow` - Long-poll for remote workflow execution
+- `POST /internal/workers` - Register worker and announce workflow names (body: `{"worker_id": "...", "workflows": ["name1", "name2"]}`)
+- `DELETE /internal/workers/:worker_id` - Unregister worker on graceful shutdown
+- `GET /internal/lease/:workflow` - Long-poll for next pending run
 - `POST /internal/complete/:run_id` - Post worker result (body: `{"ok": {"output": ...}}` or `{"err": {"error": ...}}`)
 
 ### Monitoring
@@ -310,49 +262,78 @@ All HTTP routes in `crates/api-http/src/routes.rs`:
 
 ### Using the Engine Without HTTP
 
-**To embed the engine in your own application:**
+Depend on the `workflow-engine` crate directly, register Rust workflows, and call the orchestrator in-process:
 
-1. Depend on `domain`, `engine`, and `adapter-memory` crates
-2. Create a `Registry` and register your workflows
-3. Wire up adapters (e.g., `MemoryStateStore`, `MemoryEventBus`)
-4. Create an `Orchestrator` with your registry and adapters
-5. Call orchestrator methods directly: `trigger()`, `get_run()`, `list_runs()`, etc.
+```rust
+let mut registry = Registry::new();
+registry.register(MyWorkflow); // Rust workflow
 
-**See examples:**
-- `crates/server/tests/engine_test.rs` - In-process usage
-- `crates/testing/src/lib.rs` - `test_client()` helper function
+let store = MemoryStateStore::new();
+let bus = MemoryEventBus::new();
+let orchestrator = Arc::new(Orchestrator::new(registry, store, bus.clone(), bus));
 
-### Building Alternative Adapters
+let run_id = orchestrator.trigger("my_workflow", input).await?;
+let snapshot = orchestrator.get_run(run_id).await?;
+```
 
-The HTTP layer (`api-http` + `server`) is just one way to expose the engine. You could build:
+See inline tests in `src/orchestrator.rs` for working examples.
 
-- **CLI tool** - Trigger workflows from command line
-- **gRPC service** - Replace `api-http` with `tonic`-based gRPC
-- **Message queue consumer** - Trigger from Kafka/RabbitMQ/SQS
-- **Lambda function** - Wrap orchestrator in serverless handler
-- **WebSocket server** - Real-time workflow status updates
-- **Embedded in another service** - No network layer at all
+### Building Alternative Protocol Adapters
 
-The only requirement is implementing the port traits from `domain::ports` if you need custom storage/event buses.
+The HTTP layer in `examples/http-server/` is one way to expose the engine. To build others:
 
-### Adding a New Rust Workflow (HTTP Server)
+1. Create `examples/my-adapter/` (gRPC, CLI, Kafka consumer, etc.)
+2. Add to `workspace.members` in root `Cargo.toml`
+3. Add `workflow-engine = { path = "../.." }` as dependency
+4. Create a `Registry`, wire up adapters, start an `Orchestrator`
 
-1. Create file in `examples/http-server/src/workflows/my_workflow.rs`
-2. Implement `Workflow` trait
-3. Export in `examples/http-server/src/workflows/mod.rs`: `pub mod my_workflow;`
-4. Register in `examples/http-server/src/main.rs`: `registry.register(MyWorkflow);`
+### Adding a New Workflow
 
-**For in-process usage:** Skip steps 1, 3, and 4. Just implement the trait and register in your own composition root.
+**There is no Rust code to write.** Define the workflow in TypeScript and start a worker:
+
+```typescript
+const myWorkflow = defineWorkflow({
+  name: "my_workflow",
+  input: z.object({ ... }),
+  output: z.object({ ... }),
+  handler: async (ctx, input) => {
+    // real implementation
+    return { ... };
+  },
+});
+
+const worker = createWorker({ url: "http://localhost:8080", workflows: [myWorkflow] });
+await worker.start(); // registers my_workflow with the engine automatically
+```
+
+The engine's `/health` endpoint will show `my_workflow` in the `workflows` list immediately after `worker.start()` resolves.
+
+### Worker Registration Protocol
+
+Workers communicate with the engine via three internal endpoints:
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/internal/workers` | Register worker + announce workflow names |
+| DELETE | `/internal/workers/:id` | Unregister worker on graceful shutdown |
+| GET | `/internal/lease/:workflow` | Long-poll for next pending run |
+| POST | `/internal/complete/:run_id` | Post execution result back |
+
+Any language can implement this protocol to execute workflows — not just TypeScript.
 
 ### Adding a New TypeScript Workflow
 
-**For HTTP server usage:**
+Define in TypeScript, pass to `createWorker`. No Rust changes needed:
 
-1. Define workflow with `defineWorkflow()` in client code
-2. Add to worker's workflow array: `createWorker({ workflows: [myWorkflow] })`
-3. Register as `RemoteWorkflow` in `main.rs`: `registry.register(RemoteWorkflow::new("my_workflow", remote_hub.clone()));`
+```typescript
+const worker = createWorker({
+  url: "http://localhost:8080",
+  workflows: [workflowA, workflowB, workflowC],
+});
+await worker.start(); // all three auto-register with the engine
+```
 
-**For in-process usage:** The TypeScript SDK is designed for HTTP communication. For pure Rust in-process usage, implement workflows in Rust directly.
+To remove a workflow: remove it from the `workflows` array and redeploy the worker. The engine unregisters it when the worker disconnects.
 
 ### Modifying Domain Types
 
@@ -394,13 +375,13 @@ Only depend on trait abstractions defined in `src/ports.rs`.
 
 ### 2. Memory Adapter Durability
 
-**Issue**: `adapter-memory` loses all state on server restart.
+**Issue**: `MemoryStateStore` loses all state on server restart.
 
-**Impact**: All runs, checkpoints, and history are lost when `cargo run -p server` is stopped.
+**Impact**: All runs, checkpoints, and history are lost when the server stops.
 
-**Workaround**: Use scheduled workflows and client-side retry logic for critical flows.
+**Workaround**: Design steps to be idempotent; use client-side retry for critical flows.
 
-**Status**: `migrations/` reserved for Postgres adapter (not implemented yet).
+**Status**: `migrations/` reserved for a future Postgres adapter (not implemented yet).
 
 ### 3. Remote Workflow Cancellation
 
@@ -454,12 +435,12 @@ In `sdks/typescript/package.json`:
 
 ## Security Considerations
 
-**For HTTP deployments** (using `api-http` + `server`):
+**For HTTP deployments** (using `examples/http-server`):
 
-- **No authentication**: API endpoints are unauthenticated. Add auth middleware in `api-http` if deploying publicly.
-- **No authorization**: Any client can trigger any workflow. Implement workflow-level permissions if needed.
-- **No input validation beyond type safety**: Workflows receive any JSON matching input schema. Add business-level validation in workflow handlers.
-- **Long-poll lease duration**: Default 30s. Workers must complete or heartbeat within this window.
+- **No authentication**: API and worker registration endpoints are unauthenticated. Add auth middleware in `examples/http-server/src/routes.rs` before deploying publicly.
+- **No authorization**: Any client can trigger any workflow. Any process can register as a worker.
+- **No input validation beyond type safety**: Workflows receive any JSON matching the input schema. Add business-level validation in handlers.
+- **Long-poll lease duration**: Default 30s. Workers must complete within this window or the run times out.
 
 **For in-process embedded usage:**
 
@@ -478,9 +459,9 @@ Security is application-specific - the engine itself just orchestrates workflows
 ### Enable Trace Logging
 
 ```bash
-RUST_LOG=debug cargo run -p server
+RUST_LOG=debug cargo run --bin http-server
 # or
-RUST_LOG=trace cargo run -p server
+RUST_LOG=trace cargo run --bin http-server
 ```
 
 ### Inspect Run History

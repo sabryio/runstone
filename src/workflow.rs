@@ -14,7 +14,11 @@ pub trait Workflow: Send + Sync + 'static {
     type Input: Serialize + DeserializeOwned + Send + Sync + 'static;
     type Output: Serialize + DeserializeOwned + Send + Sync + 'static;
 
-    fn run(&self, ctx: Context, input: Self::Input) -> BoxFuture<'static, Result<Self::Output, WorkflowError>>;
+    fn run(
+        &self,
+        ctx: Context,
+        input: Self::Input,
+    ) -> BoxFuture<'static, Result<Self::Output, WorkflowError>>;
 
     /// OCP: override to opt into non-default timeout/retry/concurrency
     /// without the engine's dispatch code changing.
@@ -29,7 +33,7 @@ pub trait Workflow: Send + Sync + 'static {
 /// bridge between compile-time type safety (client side) and runtime
 /// dispatch-by-name (engine side).
 pub trait ErasedWorkflow: Send + Sync {
-    fn name(&self) -> &'static str;
+    fn name(&self) -> &str;
     fn config(&self) -> WorkflowConfig;
     fn run_erased(
         &self,
@@ -39,7 +43,7 @@ pub trait ErasedWorkflow: Send + Sync {
 }
 
 impl<W: Workflow> ErasedWorkflow for W {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         W::NAME
     }
 

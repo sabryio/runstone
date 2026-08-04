@@ -1,22 +1,21 @@
 use crate::{ErasedWorkflow, WorkflowConfig};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 /// A subscription maps an event's JSON payload to a target workflow's input.
-/// OCP: registering a new subscriber is a `subscribe` call — the publisher
-/// (Orchestrator::publish) never changes to know about it.
 #[derive(Clone)]
 pub struct Subscription {
-    pub workflow: &'static str,
+    pub workflow: String,
     pub map: fn(serde_json::Value) -> serde_json::Value,
 }
 
 /// SRP: owns the name -> workflow mapping and the event -> subscription
-/// fan-out table. Nothing else.
+/// fan-out table. Uses RwLock to allow dynamic registration after startup
+/// (e.g. TypeScript workers registering their workflows on connect).
 #[derive(Default, Clone)]
 pub struct Registry {
-    workflows: HashMap<&'static str, Arc<dyn ErasedWorkflow>>,
-    subscriptions: HashMap<String, Vec<Subscription>>,
+    workflows: Arc<RwLock<HashMap<String, Arc<dyn ErasedWorkflow>>>>,
+    subscriptions: Arc<RwLock<HashMap<String, Vec<Subscription>>>>,
 }
 
 impl Registry {
@@ -25,9 +24,25 @@ impl Registry {
     }
 
     pub fn register<W: ErasedWorkflow + 'static>(&mut self, workflow: W) -> &mut Self {
-        let name = workflow.name();
-        self.workflows.insert(name, Arc::new(workflow));
+        let name = workflow.name().to_string();
+        self.workflows
+            .write()
+            .unwrap()
+            .insert(name, Arc::new(workflow));
         self
+    }
+
+    /// Dynamically registers a remote workflow by name at runtime.
+    /// Called by the HTTP server when a TypeScript worker connects and
+    /// announces its workflow capabilities — no Rust code changes needed
+    /// to add new workflows.
+    pub fn register_remote(&self, name: String, workflow: Arc<dyn ErasedWorkflow>) {
+        self.workflows.write().unwrap().insert(name, workflow);
+    }
+
+    /// Removes a remote workflow registration — called when a worker disconnects.
+    pub fn unregister_remote(&self, name: &str) {
+        self.workflows.write().unwrap().remove(name);
     }
 
     /// Registers `workflow` to run whenever `event` is published, applying
@@ -35,32 +50,39 @@ impl Registry {
     pub fn subscribe(
         &mut self,
         event: &str,
-        workflow: &'static str,
+        workflow: &str,
         map: fn(serde_json::Value) -> serde_json::Value,
     ) -> &mut Self {
         self.subscriptions
+            .write()
+            .unwrap()
             .entry(event.to_string())
             .or_default()
-            .push(Subscription { workflow, map });
+            .push(Subscription {
+                workflow: workflow.to_string(),
+                map,
+            });
         self
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn ErasedWorkflow>> {
-        self.workflows.get(name).cloned()
+        self.workflows.read().unwrap().get(name).cloned()
     }
 
     pub fn config_for(&self, name: &str) -> Option<WorkflowConfig> {
-        self.workflows.get(name).map(|w| w.config())
+        self.workflows.read().unwrap().get(name).map(|w| w.config())
     }
 
-    pub fn names(&self) -> Vec<&'static str> {
-        self.workflows.keys().copied().collect()
+    pub fn names(&self) -> Vec<String> {
+        self.workflows.read().unwrap().keys().cloned().collect()
     }
 
-    pub fn subscribers_for(&self, event: &str) -> &[Subscription] {
+    pub fn subscribers_for(&self, event: &str) -> Vec<Subscription> {
         self.subscriptions
+            .read()
+            .unwrap()
             .get(event)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+            .cloned()
+            .unwrap_or_default()
     }
 }

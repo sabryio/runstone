@@ -1,11 +1,27 @@
+/**
+ * Full worker example: defines workflows in TypeScript, starts a worker that
+ * auto-registers them with the Rust engine, then triggers a run and waits for
+ * the result.
+ *
+ * The Rust server starts empty — no workflow definitions needed in Rust code.
+ * The worker announces its capabilities on connect, and the engine routes
+ * incoming triggers to it automatically.
+ *
+ * Run:
+ *   cargo run --bin http-server          # terminal 1
+ *   bun examples/worker-demo.ts          # terminal 2
+ */
 import { createWorkflowClient, createWorker, defineWorkflow } from "../src/index.js";
 import { z } from "zod";
+
+// ── Workflow definitions ──────────────────────────────────────────────────────
+// These are the only place workflow logic is defined. No Rust equivalent needed.
 
 const sendInvoice = defineWorkflow({
   name: "send_invoice",
   input: z.object({ customer: z.string(), amount: z.number() }),
   output: z.object({ invoice_id: z.string(), sent_to: z.string() }),
-  handler: async (ctx: any, input: any) => {
+  handler: async (ctx, input) => {
     ctx.log(`invoicing ${input.customer} for ${input.amount}`);
     const invoiceId = await ctx.step("create-invoice", async () => `inv_${Date.now()}`);
     await ctx.step("send-email", async () => {
@@ -15,29 +31,59 @@ const sendInvoice = defineWorkflow({
   },
 });
 
+const processRefund = defineWorkflow({
+  name: "process_refund",
+  input: z.object({ invoice_id: z.string(), reason: z.string() }),
+  output: z.object({ refund_id: z.string(), status: z.string() }),
+  handler: async (ctx, input) => {
+    ctx.log(`processing refund for invoice ${input.invoice_id}: ${input.reason}`);
+    const refundId = await ctx.step("issue-refund", async () => `ref_${Date.now()}`);
+    await ctx.step("notify-customer", async () => {
+      ctx.log(`customer notified of refund ${refundId}`);
+    });
+    return { refund_id: refundId, status: "issued" };
+  },
+});
+
+// ── Main ──────────────────────────────────────────────────────────────────────
+
 async function main() {
   const client = createWorkflowClient({ url: "http://localhost:8080" });
 
+  // Worker auto-registers all workflows on start() — no Rust code changes needed.
   const worker = createWorker({
     url: "http://localhost:8080",
-    workflows: [sendInvoice],
-    onError: (err: any) => console.error("worker error:", err),
+    workflows: [sendInvoice, processRefund],
+    onError: (err) => console.error("[worker error]", err),
   });
-  worker.start();
-  console.log("TS worker started, polling for send_invoice leases...");
 
-  // Give the worker a moment to establish its long-poll before triggering.
-  await new Promise((r) => setTimeout(r, 200));
+  await worker.start();
+  console.log("worker started — send_invoice and process_refund registered with engine");
 
-  const run = await client.trigger(sendInvoice, { customer: "Acme Pharmacy", amount: 249.5 });
-  console.log("triggered send_invoice run:", run.id);
+  // Health check shows dynamically registered workflows.
+  const health = await client.health();
+  console.log("engine health:", health);
 
-  const result = await run.wait({ timeoutMs: 10000 });
-  console.log("executed by the TS worker, result:", result);
+  // Trigger send_invoice — executed entirely in this TypeScript process.
+  const invoiceRun = await client.trigger(sendInvoice, {
+    customer: "Acme Pharmacy",
+    amount: 249.5,
+  });
+  console.log("triggered send_invoice:", invoiceRun.id);
+  const invoiceResult = await invoiceRun.wait({ timeoutMs: 10_000 });
+  console.log("result:", invoiceResult); // { invoice_id: "inv_...", sent_to: "Acme Pharmacy" }
 
-  const stopStart = Date.now();
+  // Trigger process_refund.
+  const refundRun = await client.trigger(processRefund, {
+    invoice_id: invoiceResult.invoice_id,
+    reason: "duplicate charge",
+  });
+  console.log("triggered process_refund:", refundRun.id);
+  const refundResult = await refundRun.wait({ timeoutMs: 10_000 });
+  console.log("result:", refundResult); // { refund_id: "ref_...", status: "issued" }
+
   await worker.stop();
-  console.log(`worker.stop() returned in ${Date.now() - stopStart}ms`);
+  console.log("worker stopped and unregistered from engine");
 
   process.exit(0);
 }

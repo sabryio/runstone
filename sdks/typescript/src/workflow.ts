@@ -5,7 +5,8 @@ export interface WorkflowDefinition<In, Out> {
   readonly name: string;
   readonly input: ZodType<In>;
   readonly output: ZodType<Out>;
-  readonly handler: (ctx: Context, input: In) => Promise<Out>;
+  /** Present when this definition is used as a worker. Absent for client-only use. */
+  readonly handler?: (ctx: Context, input: In) => Promise<Out>;
   readonly timeoutMs?: number;
   readonly retry?: RetryPolicy;
   readonly concurrencyLimit?: number;
@@ -15,8 +16,8 @@ export interface WorkflowDefinition<In, Out> {
 export interface RetryPolicy {
   maxAttempts: number;
   backoff:
-    | { kind: "fixed"; ms: number }
-    | { kind: "exponential"; baseMs: number; maxMs: number };
+  | { kind: "fixed"; ms: number }
+  | { kind: "exponential"; baseMs: number; maxMs: number };
 }
 
 export interface EventDefinition<T> {
@@ -26,16 +27,19 @@ export interface EventDefinition<T> {
 }
 
 /**
- * SRP: this function only builds and validates the definition object. It does
- * not register the workflow with a running engine and does not execute it —
- * that split keeps `defineWorkflow` usable identically from client code that
- * only ever triggers/waits, and from a future TS worker that actually runs it.
+ * SRP: builds and validates a workflow definition object. Used in two ways:
+ *
+ * 1. Worker: provide a `handler` — the worker will execute it when the engine
+ *    leases a run. The worker auto-registers the workflow on connect.
+ *
+ * 2. Client-only: omit `handler` — used purely for typed trigger() calls.
+ *    No stub, no throwing placeholder needed.
  */
 export function defineWorkflow<In, Out>(config: {
   name: string;
   input: ZodType<In>;
   output: ZodType<Out>;
-  handler: (ctx: Context, input: In) => Promise<Out>;
+  handler?: (ctx: Context, input: In) => Promise<Out>;
   timeoutMs?: number;
   retry?: RetryPolicy;
   concurrencyLimit?: number;
