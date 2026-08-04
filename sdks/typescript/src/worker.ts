@@ -34,18 +34,16 @@ async function pollForCompletion(
       throw new Error(`Failed to poll run ${runId}: ${res.status} ${await res.text()}`);
     }
 
-    const snapshot = await res.json();
-    const status = snapshot.status;
+    const snapshot = await res.json() as { status: { state: string; output?: unknown; error?: string } };
+    const { status } = snapshot;
 
-    if ("Completed" in status) {
-      return status.Completed.output;
+    if (status.state === "completed") {
+      return status.output;
     }
-
-    if ("Failed" in status) {
-      throw new Error(`Workflow run ${runId} failed: ${status.Failed.error}`);
+    if (status.state === "failed") {
+      throw new Error(`Workflow run ${runId} failed: ${status.error}`);
     }
-
-    if ("Cancelled" in status) {
+    if (status.state === "cancelled") {
       throw new Error(`Workflow run ${runId} was cancelled`);
     }
 
@@ -116,6 +114,11 @@ function makeContext(
 
     async sleep(_name: string, ms: number): Promise<void> {
       await new Promise((r) => setTimeout(r, ms));
+    },
+
+    async sleepUntil(_name: string, at: Date): Promise<void> {
+      const ms = at.getTime() - Date.now();
+      if (ms > 0) await new Promise((r) => setTimeout(r, ms));
     },
 
     async waitForEvent<T>(

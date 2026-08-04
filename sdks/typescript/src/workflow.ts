@@ -61,6 +61,8 @@ export function defineEvent<T>(name: string, schema: ZodType<T>): EventDefinitio
 export interface Context {
   step<T>(name: string, fn: () => Promise<T>): Promise<T>;
   sleep(name: string, ms: number): Promise<void>;
+  /** Pauses execution until an absolute timestamp. If the date is already past, resolves immediately. */
+  sleepUntil(name: string, at: Date): Promise<void>;
   /**
    * Suspends until an event matching `event.name` and `correlationId` arrives,
    * or `timeoutMs` elapses (default 25s). The server filters the broadcast stream

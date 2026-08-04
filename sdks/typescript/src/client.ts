@@ -22,6 +22,14 @@ export interface WorkflowClient {
     opts?: { idempotencyKey?: string },
   ): Promise<RunHandle<Out>>;
 
+  // ISP: schedule() is separate from trigger() — callers that never schedule
+  // don't need to know about Date semantics or the /schedule endpoint.
+  schedule<In, Out>(
+    def: WorkflowDefinition<In, Out>,
+    input: In,
+    at: Date,
+  ): Promise<RunHandle<Out>>;
+
   publish<T>(event: EventDefinition<T>, payload: T): Promise<void>;
 
   run<Out = unknown>(id: RunId): Promise<RunHandle<Out>>;
@@ -38,7 +46,7 @@ export interface WorkflowClient {
  * substitute (LSP) with zero change at call sites.
  */
 class HttpWorkflowClient implements WorkflowClient {
-  constructor(private readonly baseUrl: string) {}
+  constructor(private readonly baseUrl: string) { }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
     const res = await fetch(`${this.baseUrl}${path}`, {
@@ -69,6 +77,22 @@ class HttpWorkflowClient implements WorkflowClient {
     const { run_id } = await this.request<{ run_id: RunId }>(`/trigger/${def.name}`, {
       method: "POST",
       body: JSON.stringify(body),
+    });
+    return this.makeHandle<Out>(run_id);
+  }
+
+  async schedule<In, Out>(
+    def: WorkflowDefinition<In, Out>,
+    input: In,
+    at: Date,
+  ): Promise<RunHandle<Out>> {
+    def.input.parse(input);
+    if (at.getTime() <= Date.now()) {
+      throw new WorkflowClientError(400, { error: "invalid_schedule_time", message: "scheduled time must be in the future" });
+    }
+    const { run_id } = await this.request<{ run_id: RunId }>(`/schedule/${def.name}`, {
+      method: "POST",
+      body: JSON.stringify({ input, at: at.toISOString() }),
     });
     return this.makeHandle<Out>(run_id);
   }
