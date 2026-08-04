@@ -1,0 +1,45 @@
+// Mirrors domain::{RunId, RunStatus, RunSnapshot, StepRecord} exactly as
+// serialized by api-http/src/routes.rs — this file is the wire contract.
+
+export type RunId = string; // UUID string, matches Rust's RunId Display/FromStr
+
+export type RunStatus =
+  | { state: "pending" }
+  | { state: "running" }
+  | { state: "completed"; output: unknown }
+  | { state: "failed"; error: string }
+  | { state: "cancelled" };
+
+export interface RunSnapshot {
+  id: RunId;
+  workflow: string;
+  status: RunStatus;
+  input: unknown;
+  created_at: string;
+  updated_at: string;
+}
+
+// serde's default Result<T, String> wire shape: { Ok: T } | { Err: string }
+export type StepOutcome<T = unknown> = { Ok: T } | { Err: string };
+
+export interface StepRecord {
+  run_id: RunId;
+  name: string;
+  attempt: number;
+  result: StepOutcome;
+  recorded_at: string;
+}
+
+export interface Paginated<T> {
+  items: T[];
+  next_cursor: string | null;
+}
+
+export interface ApiErrorBody {
+  error: string;
+  message: string;
+}
+
+export function isTerminal(status: RunStatus): boolean {
+  return status.state === "completed" || status.state === "failed" || status.state === "cancelled";
+}

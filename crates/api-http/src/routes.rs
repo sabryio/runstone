@@ -1,0 +1,304 @@
+use axum::extract::{FromRef, Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use domain::{RunFilter, RunId, WorkflowError};
+use engine::{AdminClient, Orchestrator, RemoteHub};
+use serde::{Deserialize, Serialize};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub orchestrator: Arc<Orchestrator>,
+    pub remote: Arc<RemoteHub>,
+}
+
+impl FromRef<AppState> for Arc<Orchestrator> {
+    fn from_ref(state: &AppState) -> Self {
+        state.orchestrator.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<RemoteHub> {
+    fn from_ref(state: &AppState) -> Self {
+        state.remote.clone()
+    }
+}
+
+pub fn router(orchestrator: Arc<Orchestrator>, remote: Arc<RemoteHub>) -> Router {
+    let state = AppState { orchestrator, remote };
+    Router::new()
+        .route("/trigger/:workflow", post(trigger))
+        .route("/schedule/:workflow", post(schedule))
+        .route("/publish/:event", post(publish))
+        .route("/runs", get(list_runs))
+        .route("/runs/:id", get(get_run))
+        .route("/runs/:id/history", get(history))
+        .route("/runs/:id/cancel", post(cancel))
+        .route("/runs/:id/retry", post(retry))
+        .route("/health", get(health))
+        .route("/metrics", get(metrics))
+        .route("/internal/lease/:workflow", get(lease))
+        .route("/internal/complete/:run_id", post(complete))
+        .route("/admin/pause/:workflow", post(pause_workflow))
+        .route("/admin/resume/:workflow", post(resume_workflow))
+        .route("/admin/drain", post(drain))
+        .route("/admin/dead-letters/:workflow", get(dead_letters))
+        .route("/admin/dead-letters/:id/requeue", post(requeue_dead_letter))
+        .with_state(state)
+}
+
+/// Uniform error shape every SDK deserializes the same way, regardless of
+/// which WorkflowError variant caused it (mirrors the Rust error taxonomy).
+#[derive(Serialize)]
+struct ApiError {
+    error: String,
+    message: String,
+}
+
+impl IntoResponse for ApiWrap<WorkflowError> {
+    fn into_response(self) -> Response {
+        let (status, kind) = match &self.0 {
+            WorkflowError::NotFound { .. } => (StatusCode::NOT_FOUND, "not_found"),
+            WorkflowError::UnknownWorkflow { .. } => (StatusCode::NOT_FOUND, "unknown_workflow"),
+            WorkflowError::InvalidInput { .. } => (StatusCode::BAD_REQUEST, "invalid_input"),
+            WorkflowError::ConcurrencyLimitReached { .. } => (StatusCode::TOO_MANY_REQUESTS, "concurrency_limit"),
+            WorkflowError::Cancelled { .. } => (StatusCode::CONFLICT, "cancelled"),
+            _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+        };
+        let body = ApiError {
+            error: kind.to_string(),
+            message: self.0.to_string(),
+        };
+        (status, Json(body)).into_response()
+    }
+}
+
+struct ApiWrap<T>(T);
+type ApiResult<T> = Result<Json<T>, ApiWrap<WorkflowError>>;
+
+#[derive(Deserialize)]
+struct TriggerRequest {
+    input: serde_json::Value,
+    idempotency_key: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TriggerResponse {
+    run_id: RunId,
+}
+
+async fn trigger(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(workflow): Path<String>,
+    Json(req): Json<TriggerRequest>,
+) -> ApiResult<TriggerResponse> {
+    let run_id = match req.idempotency_key {
+        Some(key) => orch.trigger_idempotent(&key, &workflow, req.input).await,
+        None => orch.trigger(&workflow, req.input).await,
+    }
+    .map_err(ApiWrap)?;
+    Ok(Json(TriggerResponse { run_id }))
+}
+
+#[derive(Deserialize)]
+struct PublishRequest {
+    payload: serde_json::Value,
+}
+
+async fn publish(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(event): Path<String>,
+    Json(req): Json<PublishRequest>,
+) -> Result<StatusCode, ApiWrap<WorkflowError>> {
+    orch.publish(&event, req.payload).await.map_err(ApiWrap)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct ScheduleRequest {
+    input: serde_json::Value,
+    at: chrono::DateTime<chrono::Utc>,
+}
+
+async fn schedule(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(workflow): Path<String>,
+    Json(req): Json<ScheduleRequest>,
+) -> ApiResult<TriggerResponse> {
+    let run_id = orch.schedule(&workflow, req.input, req.at).await.map_err(ApiWrap)?;
+    Ok(Json(TriggerResponse { run_id }))
+}
+
+async fn metrics(State(orch): State<Arc<Orchestrator>>) -> ApiResult<domain::EngineMetrics> {
+    Ok(Json(orch.metrics().await.map_err(ApiWrap)?))
+}
+
+async fn pause_workflow(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(workflow): Path<String>,
+) -> StatusCode {
+    AdminClient::new(orch).pause_workflow(&workflow);
+    StatusCode::NO_CONTENT
+}
+
+async fn resume_workflow(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(workflow): Path<String>,
+) -> StatusCode {
+    AdminClient::new(orch).resume_workflow(&workflow);
+    StatusCode::NO_CONTENT
+}
+
+#[derive(Deserialize)]
+struct DrainRequest {
+    timeout_ms: u64,
+}
+
+async fn drain(
+    State(orch): State<Arc<Orchestrator>>,
+    Json(req): Json<DrainRequest>,
+) -> Result<StatusCode, ApiWrap<WorkflowError>> {
+    AdminClient::new(orch)
+        .drain(Duration::from_millis(req.timeout_ms))
+        .await
+        .map_err(ApiWrap)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn dead_letters(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(workflow): Path<String>,
+) -> ApiResult<Vec<domain::RunSnapshot>> {
+    let items = AdminClient::new(orch).dead_letters(&workflow).await.map_err(ApiWrap)?;
+    Ok(Json(items))
+}
+
+async fn requeue_dead_letter(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiWrap<WorkflowError>> {
+    let id = parse_run_id(&id)?;
+    AdminClient::new(orch).requeue_dead_letter(id).await.map_err(ApiWrap)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+struct LeaseResponse {
+    run_id: RunId,
+    input: serde_json::Value,
+}
+
+/// Long-polls for the next pending run of `workflow`. Returns 204 if nothing
+/// arrives within the poll window — the TS worker just calls again.
+async fn lease(
+    State(hub): State<Arc<RemoteHub>>,
+    Path(workflow): Path<String>,
+) -> Result<Response, ApiWrap<WorkflowError>> {
+    let lease = hub.poll(&workflow, Duration::from_secs(25)).await.map_err(ApiWrap)?;
+    Ok(match lease {
+        Some(l) => Json(LeaseResponse { run_id: l.run_id, input: l.input }).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CompleteRequest {
+    Ok { output: serde_json::Value },
+    Err { error: String },
+}
+
+async fn complete(
+    State(hub): State<Arc<RemoteHub>>,
+    Path(id): Path<String>,
+    Json(req): Json<CompleteRequest>,
+) -> Result<StatusCode, ApiWrap<WorkflowError>> {
+    let id = parse_run_id(&id)?;
+    let result = match req {
+        CompleteRequest::Ok { output } => Ok(output),
+        CompleteRequest::Err { error } => Err(error),
+    };
+    hub.complete(id, result).map_err(ApiWrap)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_run(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(id): Path<String>,
+) -> ApiResult<domain::RunSnapshot> {
+    let id = parse_run_id(&id)?;
+    let snapshot = orch.get_run(id).await.map_err(ApiWrap)?;
+    Ok(Json(snapshot))
+}
+
+#[derive(Deserialize)]
+struct ListRunsQuery {
+    workflow: Option<String>,
+    limit: Option<u32>,
+}
+
+async fn list_runs(
+    State(orch): State<Arc<Orchestrator>>,
+    Query(q): Query<ListRunsQuery>,
+) -> ApiResult<domain::Paginated<domain::RunSnapshot>> {
+    let filter = RunFilter {
+        workflow: q.workflow,
+        limit: q.limit,
+        ..Default::default()
+    };
+    let page = orch.list_runs(filter).await.map_err(ApiWrap)?;
+    Ok(Json(page))
+}
+
+async fn history(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(id): Path<String>,
+) -> ApiResult<Vec<domain::StepRecord>> {
+    let id = parse_run_id(&id)?;
+    let records = orch.history(id).await.map_err(ApiWrap)?;
+    Ok(Json(records))
+}
+
+async fn cancel(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiWrap<WorkflowError>> {
+    let id = parse_run_id(&id)?;
+    orch.cancel(id).await.map_err(ApiWrap)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn retry(
+    State(orch): State<Arc<Orchestrator>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiWrap<WorkflowError>> {
+    let id = parse_run_id(&id)?;
+    orch.retry(id).await.map_err(ApiWrap)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+struct HealthResponse {
+    status: &'static str,
+    workflows: Vec<&'static str>,
+}
+
+async fn health(State(orch): State<Arc<Orchestrator>>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok",
+        workflows: orch.registered_workflows(),
+    })
+}
+
+fn parse_run_id(raw: &str) -> Result<RunId, ApiWrap<WorkflowError>> {
+    RunId::from_str(raw).map_err(|_| {
+        ApiWrap(WorkflowError::InvalidInput {
+            workflow: "*".to_string(),
+            reason: format!("'{raw}' is not a valid run id"),
+        })
+    })
+}

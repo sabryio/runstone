@@ -1,0 +1,296 @@
+use crate::registry::Registry;
+use async_trait::async_trait;
+use domain::{
+    Clock, Context, EventPublisher, EventSubscriber, Paginated, RealClock, RunFilter, RunId,
+    RunSnapshot, RunStatus, StateStore, StepRecord, WorkflowError, WorkflowInvoker,
+};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tokio::task::AbortHandle;
+
+/// SRP: coordinates dispatch, retry, and cancellation. It never talks to
+/// Postgres, HTTP, or any concrete transport directly — everything it needs
+/// arrives as a trait object (DIP), so adapter-memory today and
+/// adapter-postgres later are interchangeable without this file changing.
+#[derive(Clone)]
+pub struct Orchestrator {
+    registry: Arc<Registry>,
+    store: Arc<dyn StateStore>,
+    publisher: Arc<dyn EventPublisher>,
+    subscriber: Arc<dyn EventSubscriber>,
+    clock: Arc<dyn Clock>,
+    pub(crate) running: Arc<Mutex<HashMap<RunId, AbortHandle>>>,
+    /// Active-run count per workflow name — enforces WorkflowConfig::concurrency_limit.
+    active_counts: Arc<Mutex<HashMap<String, u32>>>,
+    /// Workflow names currently rejecting new triggers (AdminClient::pause_workflow).
+    pub(crate) paused: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Engine-wide: rejects ALL new triggers once AdminClient::drain begins.
+    pub(crate) draining: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Orchestrator {
+    pub fn new(
+        registry: Registry,
+        store: Arc<dyn StateStore>,
+        publisher: Arc<dyn EventPublisher>,
+        subscriber: Arc<dyn EventSubscriber>,
+    ) -> Arc<Self> {
+        Self::with_clock(registry, store, publisher, subscriber, Arc::new(RealClock))
+    }
+
+    /// LSP: identical to `new`, but with an injected Clock — TestClock is a
+    /// drop-in substitute for RealClock, orchestrator behavior is otherwise
+    /// unchanged. This is what powers `engine::testing::test_client`.
+    pub fn with_clock(
+        registry: Registry,
+        store: Arc<dyn StateStore>,
+        publisher: Arc<dyn EventPublisher>,
+        subscriber: Arc<dyn EventSubscriber>,
+        clock: Arc<dyn Clock>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            registry: Arc::new(registry),
+            store,
+            publisher,
+            subscriber,
+            clock,
+            running: Arc::new(Mutex::new(HashMap::new())),
+            active_counts: Arc::new(Mutex::new(HashMap::new())),
+            paused: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        })
+    }
+
+    pub fn registered_workflows(&self) -> Vec<&'static str> {
+        self.registry.names()
+    }
+
+    pub async fn trigger(
+        &self,
+        workflow: &str,
+        input: serde_json::Value,
+    ) -> Result<RunId, WorkflowError> {
+        if self.draining.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(WorkflowError::Internal("engine is draining, not accepting new runs".into()));
+        }
+        if self.paused.lock().unwrap().contains(workflow) {
+            return Err(WorkflowError::Internal(format!("workflow '{workflow}' is paused")));
+        }
+        let def = self
+            .registry
+            .get(workflow)
+            .ok_or_else(|| WorkflowError::UnknownWorkflow {
+                name: workflow.to_string(),
+            })?;
+        if let Some(limit) = def.config().concurrency_limit {
+            let mut counts = self.active_counts.lock().unwrap();
+            let count = counts.entry(workflow.to_string()).or_insert(0);
+            if *count >= limit {
+                return Err(WorkflowError::ConcurrencyLimitReached {
+                    workflow: workflow.to_string(),
+                });
+            }
+            *count += 1;
+        }
+        let run_id = RunId::new();
+        self.store.create_run(run_id, workflow, input.clone()).await?;
+        self.spawn_execution(run_id, def, input);
+        Ok(run_id)
+    }
+
+    /// Runs `workflow` at a future time without holding the caller's connection open.
+    pub async fn schedule(
+        &self,
+        workflow: &str,
+        input: serde_json::Value,
+        at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<RunId, WorkflowError> {
+        self.registry
+            .get(workflow)
+            .ok_or_else(|| WorkflowError::UnknownWorkflow { name: workflow.to_string() })?;
+        let run_id = RunId::new();
+        self.store.create_run(run_id, workflow, input.clone()).await?;
+
+        let this = self.clone();
+        let workflow = workflow.to_string();
+        tokio::spawn(async move {
+            let delay = (at - chrono::Utc::now()).to_std().unwrap_or_default();
+            tokio::time::sleep(delay).await;
+            if let Some(def) = this.registry.get(&workflow) {
+                this.spawn_execution(run_id, def, input);
+            }
+        });
+        Ok(run_id)
+    }
+
+    pub async fn metrics(&self) -> Result<domain::EngineMetrics, WorkflowError> {
+        let page = self.store.list_runs(RunFilter::default()).await?;
+        let mut m = domain::EngineMetrics { pending: 0, running: 0, completed: 0, failed: 0, cancelled: 0 };
+        for run in page.items {
+            match run.status {
+                RunStatus::Pending => m.pending += 1,
+                RunStatus::Running => m.running += 1,
+                RunStatus::Completed { .. } => m.completed += 1,
+                RunStatus::Failed { .. } => m.failed += 1,
+                RunStatus::Cancelled => m.cancelled += 1,
+            }
+        }
+        Ok(m)
+    }
+
+    pub async fn trigger_idempotent(
+        &self,
+        key: &str,
+        workflow: &str,
+        input: serde_json::Value,
+    ) -> Result<RunId, WorkflowError> {
+        if let Some(existing) = self.store.find_by_idempotency_key(key).await? {
+            return Ok(existing);
+        }
+        let run_id = self.trigger(workflow, input).await?;
+        self.store.put_idempotency_key(key, run_id).await?;
+        Ok(run_id)
+    }
+
+    pub async fn publish(&self, name: &str, payload: serde_json::Value) -> Result<(), WorkflowError> {
+        self.publisher.publish(name, payload.clone()).await?;
+        for sub in self.registry.subscribers_for(name) {
+            let input = (sub.map)(payload.clone());
+            // Fan-out is best-effort: one subscriber failing to trigger
+            // doesn't block delivery to the others.
+            if let Err(e) = self.trigger(sub.workflow, input).await {
+                tracing::error!(event = name, workflow = sub.workflow, error = %e, "subscriber trigger failed");
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn get_run(&self, id: RunId) -> Result<RunSnapshot, WorkflowError> {
+        self.store.get_run(id).await
+    }
+
+    pub async fn list_runs(&self, filter: RunFilter) -> Result<Paginated<RunSnapshot>, WorkflowError> {
+        self.store.list_runs(filter).await
+    }
+
+    pub async fn history(&self, id: RunId) -> Result<Vec<StepRecord>, WorkflowError> {
+        self.store.history(id).await
+    }
+
+    pub async fn cancel(&self, id: RunId) -> Result<(), WorkflowError> {
+        if let Some(handle) = self.running.lock().unwrap().remove(&id) {
+            handle.abort();
+        }
+        self.store.set_status(id, RunStatus::Cancelled).await
+    }
+
+    /// Re-runs from the last checkpointed step — cached steps replay instantly
+    /// via Context::step, only the previously failed step (and onward) re-executes.
+    pub async fn retry(&self, id: RunId) -> Result<(), WorkflowError> {
+        let snapshot = self.store.get_run(id).await?;
+        let def = self
+            .registry
+            .get(&snapshot.workflow)
+            .ok_or_else(|| WorkflowError::UnknownWorkflow {
+                name: snapshot.workflow.clone(),
+            })?;
+        self.store.set_status(id, RunStatus::Running).await?;
+        self.spawn_execution(id, def, snapshot.input);
+        Ok(())
+    }
+
+    fn spawn_execution(&self, run_id: RunId, def: Arc<dyn domain::ErasedWorkflow>, input: serde_json::Value) {
+        let store = self.store.clone();
+        let publisher = self.publisher.clone();
+        let subscriber = self.subscriber.clone();
+        let this = self.clone();
+        let running = self.running.clone();
+        let active_counts = self.active_counts.clone();
+        let clock = self.clock.clone();
+
+        let handle = tokio::spawn(async move {
+            let config = def.config();
+            let ctx = Context::new(run_id, store.clone(), publisher, subscriber, Arc::new(this.clone()) as Arc<dyn WorkflowInvoker>, clock);
+
+            let _ = store.set_status(run_id, RunStatus::Running).await;
+
+            let mut attempt = 0u32;
+            let result = loop {
+                attempt += 1;
+                let attempt_result = match tokio::time::timeout(config.timeout, def.run_erased(ctx.clone(), input.clone())).await {
+                    Ok(inner) => inner,
+                    Err(_) => Err(WorkflowError::timeout(def.name(), config.timeout)),
+                };
+                match attempt_result {
+                    Ok(output) => break Ok(output),
+                    Err(e @ WorkflowError::Fatal { .. }) => break Err(e),
+                    Err(e) if attempt >= config.retry.max_attempts || !(config.retry.retry_on)(&e) => break Err(e),
+                    Err(_) => {
+                        let delay = config.retry.backoff.delay_for(attempt);
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
+                }
+            };
+
+            match result {
+                Ok(output) => {
+                    let _ = store.set_status(run_id, RunStatus::Completed { output }).await;
+                }
+                Err(e) => {
+                    let _ = store.set_status(run_id, RunStatus::Failed { error: e.to_string() }).await;
+                }
+            }
+            running.lock().unwrap().remove(&run_id);
+            if config.concurrency_limit.is_some() {
+                if let Some(count) = active_counts.lock().unwrap().get_mut(def.name()) {
+                    *count = count.saturating_sub(1);
+                }
+            }
+        });
+
+        self.running.lock().unwrap().insert(run_id, handle.abort_handle());
+    }
+}
+
+/// Implements the domain-defined WorkflowInvoker port so Context::call /
+/// Context::spawn can reach back into the orchestrator without domain
+/// depending on this crate (DIP, same pattern as StateStore/EventPublisher).
+#[async_trait]
+impl WorkflowInvoker for Orchestrator {
+    async fn call(
+        &self,
+        workflow: &str,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value, WorkflowError> {
+        let def = self
+            .registry
+            .get(workflow)
+            .ok_or_else(|| WorkflowError::UnknownWorkflow {
+                name: workflow.to_string(),
+            })?;
+        let run_id = RunId::new();
+        self.store.create_run(run_id, workflow, input.clone()).await?;
+        let ctx = Context::new(
+            run_id,
+            self.store.clone(),
+            self.publisher.clone(),
+            self.subscriber.clone(),
+            Arc::new(self.clone()) as Arc<dyn WorkflowInvoker>,
+            self.clock.clone(),
+        );
+        let output = def.run_erased(ctx, input).await?;
+        self.store
+            .set_status(run_id, RunStatus::Completed { output: output.clone() })
+            .await?;
+        Ok(output)
+    }
+
+    async fn spawn(
+        &self,
+        workflow: &str,
+        input: serde_json::Value,
+    ) -> Result<RunId, WorkflowError> {
+        self.trigger(workflow, input).await
+    }
+}
