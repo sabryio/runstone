@@ -118,17 +118,19 @@ bun examples-dist/worker-demo.js
 
 ## Testing Strategy
 
+### Testing Strategy
+
 ### Rust Tests
 
-- **Unit tests**: Inline with implementation (`#[cfg(test)] mod tests`)
-- **Integration tests**: `crates/server/tests/engine_test.rs`
-- **Test harness**: Use `testing::test_client()` for in-process testing with virtual clock
+- **Unit tests**: Inline with implementation (`#[cfg(test)] mod tests { }`)
+- **Integration tests**: Inline in `src/orchestrator.rs` using `TestClock` and `TestEngine`
+- **Test harness**: `orchestrator::test::test_client()` for in-process testing with virtual clock
 - All tests must pass before merging: `cargo test --workspace`
 
 ### Key Test Utilities
 
 ```rust
-use testing::test_client;
+use workflow_engine::orchestrator::test::test_client;
 
 let (orchestrator, test_engine) = test_client(registry);
 test_engine.advance_time(Duration::from_secs(3600)); // instant fast-forward
@@ -171,8 +173,10 @@ test_engine.mock_step(run_id, "step-name", value).await;
 The engine can be embedded directly in any Rust application:
 
 ```rust
-use adapter_memory::{MemoryEventBus, MemoryStateStore};
-use engine::{Orchestrator, Registry};
+use workflow_engine::{
+    memory::{MemoryEventBus, MemoryStateStore},
+    Orchestrator, Registry,
+};
 use std::sync::Arc;
 
 // Register workflows
@@ -191,7 +195,7 @@ let run_id = orchestrator.trigger("my_workflow", input).await?;
 let snapshot = orchestrator.get_run(run_id).await?;
 ```
 
-This is exactly how tests work - see `crates/server/tests/engine_test.rs` and `testing::test_client()`.
+This is exactly how tests work - see inline tests in `src/orchestrator.rs` and `orchestrator::test::test_client()`.
 
 ### Rust Workflow Pattern
 
@@ -228,7 +232,7 @@ impl Workflow for MyWorkflow {
 }
 ```
 
-### Registration Pattern (in `server/src/main.rs` for HTTP, or your own composition root)
+### Registration Pattern (in `examples/http-server/src/main.rs` for HTTP, or your own composition root)
 
 ```rust
 let mut registry = Registry::new();
@@ -241,7 +245,7 @@ registry.subscribe("event.name", "my_workflow", |payload| payload);
 registry.register(RemoteWorkflow::new("ts_workflow", remote_hub.clone()));
 ```
 
-**Note**: You don't need to use `server/src/main.rs` - it's just a reference implementation showing HTTP usage. Create your own composition root for CLI, gRPC, message queue, or in-process usage.
+**Note**: You don't need to use `examples/http-server/src/main.rs` - it's just a reference implementation showing HTTP usage. Create your own composition root for CLI, gRPC, message queue, or in-process usage.
 
 ### TypeScript Workflow Pattern
 
@@ -333,10 +337,10 @@ The only requirement is implementing the port traits from `domain::ports` if you
 
 ### Adding a New Rust Workflow (HTTP Server)
 
-1. Create file in `crates/server/src/workflows/my_workflow.rs`
+1. Create file in `examples/http-server/src/workflows/my_workflow.rs`
 2. Implement `Workflow` trait
-3. Export in `crates/server/src/workflows/mod.rs`: `pub mod my_workflow;`
-4. Register in `crates/server/src/main.rs`: `registry.register(MyWorkflow);`
+3. Export in `examples/http-server/src/workflows/mod.rs`: `pub mod my_workflow;`
+4. Register in `examples/http-server/src/main.rs`: `registry.register(MyWorkflow);`
 
 **For in-process usage:** Skip steps 1, 3, and 4. Just implement the trait and register in your own composition root.
 
@@ -352,30 +356,29 @@ The only requirement is implementing the port traits from `domain::ports` if you
 
 ### Modifying Domain Types
 
-**Critical**: `domain` crate has zero I/O dependencies. Changes here must not introduce:
+**Critical**: Core library modules should maintain zero HTTP dependencies. Changes to core types must not introduce:
 - Network I/O (`reqwest`, `hyper`)
 - File system I/O (beyond `std::fs` in tests)
-- Concrete adapter types (`MemoryStateStore`, etc.)
+- HTTP-specific types (keep HTTP concerns in `examples/http-server/`)
 
-Only depend on traits defined in `domain/src/ports.rs`.
+Only depend on trait abstractions defined in `src/ports.rs`.
 
 ### Adding a New Adapter
 
 **Storage or Event Bus Adapter:**
 
-1. Create new crate: `crates/adapter-name/`
-2. Add to workspace members in root `Cargo.toml`
-3. Depend only on `domain` crate
-4. Implement required traits from `domain::ports` (`StateStore`, `EventPublisher`, `EventSubscriber`, etc.)
-5. Wire up in your composition root (e.g., `server/src/main.rs` for HTTP, or your own entry point)
+1. Add module to `src/` (e.g., `src/postgres.rs`)
+2. Implement required traits from `src/ports.rs` (`StateStore`, `EventPublisher`, `EventSubscriber`, etc.)
+3. Export from `src/lib.rs` if you want it available as part of the library
+4. Wire up in your composition root (e.g., `examples/http-server/src/main.rs` for HTTP, or your own entry point)
 
 **Alternative Protocol Adapter (replacing HTTP):**
 
-1. Create new crate: `crates/api-grpc/` (or `api-cli`, `api-kafka`, etc.)
-2. Depend on `domain` and `engine` crates (NOT `api-http`)
-3. Implement your protocol layer (gRPC, CLI commands, message queue consumer, etc.)
-4. Create your own composition root that wires your protocol adapter to the engine
-5. `server` crate is just one example - you don't need to modify it
+1. Create new example: `examples/my-adapter/` (e.g., `grpc-server`, `cli`, `kafka-consumer`)
+2. Add to workspace members in root `Cargo.toml`
+3. Depend on `workflow-engine` library
+4. Implement your protocol layer (gRPC, CLI commands, message queue consumer, etc.)
+5. `examples/http-server` is just one example - you don't need to modify it
 
 ## Common Gotchas
 

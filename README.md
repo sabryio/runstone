@@ -36,22 +36,26 @@ worker) available today.
 
 ## Tech Stack
 
-**Engine (Rust, edition 2021):**
+**Core Library (Rust, edition 2021):**
 
-| Crate | Role |
-|---|---|
-| `domain` | Zero-I/O core: `Workflow`, `Context`, `Event`, `WorkflowError`, and the port traits (`StateStore`, `EventPublisher`/`EventSubscriber`, `Clock`, `WorkflowInvoker`) everything else depends on |
-| `engine` | `Orchestrator` (dispatch, retry, timeout, concurrency, cancellation), `Registry` (workflow + event-subscription registration), `AdminClient`, `RemoteHub`/`RemoteWorkflow` |
-| `adapter-memory` | In-memory `StateStore` + broadcast-based event bus — the current durability backend |
-| `api-http` | Axum routes — thin translation between JSON and the `Orchestrator`, no business logic |
-| `server` | Composition root: the only place concrete adapters are named; binds `0.0.0.0:8080` |
-| `testing` | `TestClock`, `TestEngine` (`advance_time`, `assert_step_ran`, `mock_step`), `test_client()` |
+Single `workflow-engine` crate containing:
+- **Workflow & Context API** - `Workflow` trait, `Context` for step execution, checkpointing
+- **Orchestrator** - Dispatch, retry, timeout, concurrency control, cancellation
+- **Registry** - Workflow and event subscription registration
+- **Admin Client** - Pause/resume workflows, drain engine, dead-letter management
+- **Remote workflows** - `RemoteHub`/`RemoteWorkflow` for TypeScript-executed workflows
+- **Built-in adapters** - `MemoryStateStore`, `MemoryEventBus` (in-memory durability)
+- **Test utilities** - `TestClock`, `TestEngine` with `advance_time`, `assert_step_ran`, `mock_step`
 
-Key dependencies: `axum` 0.7, `tokio` 1 (full), `serde`/`serde_json`, `thiserror`,
-`chrono`, `uuid` 1.10 (pinned), `futures`, `async-trait`.
+Key dependencies: `tokio` 1 (full), `serde`/`serde_json`, `thiserror`, `chrono`, `uuid` 1.10 (pinned), `futures`, `async-trait`, `tokio-stream`
+
+**HTTP Example** (`examples/http-server`):
+- Axum 0.7 routes showing one way to expose the engine over HTTP
+- Example workflows: `OnboardUser`, `FlakyTask`
+- **Not required** - the core library can be embedded in-process without HTTP
 
 **TypeScript SDK** (`sdks/typescript`, package `@workflow-engine/client`):
-`zod` for schema validation, TypeScript 5.5, ES2022/ESNext modules. No
+`zod` for schema validation, TypeScript 5.5+, ES2022/ESNext modules. No
 runtime dependency beyond `zod` — `fetch` and `AbortController` are used
 directly.
 
@@ -59,19 +63,19 @@ directly.
 
 ### Prerequisites
 
-- Rust 1.75+ (edition 2021 workspace)
-- Node.js with `npm`, for the TypeScript SDK
+- Rust 1.75+ (edition 2021)
+- Bun (or Node.js) for the TypeScript SDK
 
-### Run the engine
+### Run the HTTP example
 
 ```bash
-cargo run -p server
+cargo run --bin http-server
 # workflow-engine listening on :8080
 ```
 
-This starts the server with three workflows already registered:
-`onboard_user`, `flaky_task` (Rust-native), and `send_invoice` (delegated to
-a TS worker — see below). `user.signed_up` is subscribed to `onboard_user`.
+This starts the HTTP example server with three workflows: `onboard_user`,
+`flaky_task` (Rust-native), and `send_invoice` (delegated to a TS worker).
+`user.signed_up` event is subscribed to `onboard_user`.
 
 ```bash
 curl http://localhost:8080/health
@@ -82,73 +86,91 @@ curl http://localhost:8080/health
 
 ```bash
 cd sdks/typescript
-npm install
-npm run build   # tsc -p tsconfig.json -> dist/
+bun install
+bun run build   # compiles to dist/
 ```
 
 ## Repository Structure
 
 ```
 workflow-engine/
-├── Cargo.toml                    # workspace root
-├── crates/
-│   ├── domain/src/                domain::{Workflow, Context, Event, ports, retry, error}
-│   ├── engine/src/                Orchestrator, Registry, AdminClient, RemoteHub
-│   ├── adapter-memory/src/        MemoryStateStore, MemoryEventBus
-│   ├── api-http/src/routes.rs     all HTTP routes
-│   ├── server/src/
-│   │   ├── main.rs                composition root
-│   │   ├── workflows/             OnboardUser, FlakyTask
-│   │   └── tests/engine_test.rs   TestEngine integration tests
-│   └── testing/src/               TestClock, TestEngine, test_client()
-├── migrations/                    (reserved for the Postgres adapter — empty today)
+├── Cargo.toml                    # workspace root + library package
+├── src/                          # Core workflow-engine library
+│   ├── lib.rs                    # Public API exports
+│   ├── workflow.rs               # Workflow trait, ErasedWorkflow
+│   ├── context.rs                # Context API for step execution
+│   ├── orchestrator.rs           # Orchestrator + test utilities
+│   ├── registry.rs               # Registry for workflow registration
+│   ├── admin.rs                  # AdminClient for pause/resume/drain
+│   ├── remote.rs                 # RemoteHub for TS worker coordination
+│   ├── remote_workflow.rs        # RemoteWorkflow implementation
+│   ├── ports.rs                  # Trait definitions (StateStore, Clock, etc.)
+│   ├── memory.rs                 # Built-in MemoryStateStore, MemoryEventBus, TestClock
+│   ├── error.rs                  # WorkflowError types
+│   ├── run.rs                    # RunStatus, RunSnapshot, etc.
+│   └── ...                       # Other core modules
+├── examples/
+│   └── http-server/              # HTTP API example (optional)
+│       ├── src/
+│       │   ├── main.rs           # Axum server on :8080
+│       │   ├── routes.rs         # All HTTP endpoints
+│       │   └── workflows/        # Example: OnboardUser, FlakyTask
+│       └── Cargo.toml
+├── migrations/                   # Reserved for Postgres adapter (empty)
 └── sdks/typescript/
     ├── src/
-    │   ├── workflow.ts            defineWorkflow, defineEvent, Context
-    │   ├── client.ts               createWorkflowClient (trigger/publish/run/runs/cancel/retry/history)
-    │   ├── worker.ts                createWorker (lease/execute/complete loop)
-    │   ├── wire.ts                  types mirroring the exact JSON the Rust API emits
-    │   └── errors.ts                WorkflowClientError, NonRetryableError
+    │   ├── workflow.ts           # defineWorkflow, defineEvent, Context
+    │   ├── client.ts             # createWorkflowClient
+    │   ├── worker.ts             # createWorker (lease/execute loop)
+    │   ├── wire.ts               # JSON types matching Rust API
+    │   └── errors.ts             # WorkflowClientError, NonRetryableError
     └── examples/
-        ├── trigger.ts              client-only usage against onboard_user
-        └── worker-demo.ts          full TS worker executing send_invoice
+        ├── trigger.ts            # Client usage
+        └── worker-demo.ts        # Full TS worker
 ```
 
 ## Architecture Overview
 
-Hexagonal/ports-and-adapters, enforced by crate boundaries rather than
-convention:
+Single-crate library design with clean separation of concerns:
 
 ```
-domain  (traits only, zero I/O)
-  ▲            ▲
-  │            │
-engine    adapter-memory / (future) adapter-postgres
-  ▲
-  │
-api-http  (Axum — translation only)
-  ▲
-  │
-server    (composition root — the ONLY crate that names concrete adapters)
+workflow-engine (library crate)
+├── Workflow trait + Context API
+├── Orchestrator (core engine logic)
+├── Built-in adapters (MemoryStateStore, MemoryEventBus)
+├── Port traits (StateStore, Clock, EventPublisher, etc.)
+└── Test utilities (TestClock, TestEngine)
+
+examples/http-server (optional)
+└── Axum routes exposing the engine over HTTP
 ```
 
-`engine` depends only on `domain`'s traits — it never imports `adapter-memory`
-directly (the `testing` crate exists specifically so `engine` itself doesn't
-have to: `testing` depends on both `engine` and `adapter-memory` to build the
-in-process test double). `RemoteWorkflow` implements the same `ErasedWorkflow`
-trait as any Rust-native workflow, so the `Orchestrator` dispatches to a
-TS-executed workflow with zero special-casing (Liskov substitution in
-practice, not just in the writeup).
+**Key design principle**: The core `workflow-engine` library has **zero HTTP dependencies**. 
+HTTP is just one example adapter. You can:
+- Embed the orchestrator in-process (see test examples below)
+- Build a CLI tool
+- Expose via gRPC
+- Trigger from message queues (Kafka, RabbitMQ)
+- Deploy as AWS Lambda functions
+
+The `memory` module provides built-in `MemoryStateStore` and `MemoryEventBus` 
+implementations. For production with persistent storage, implement the `StateStore` 
+and `EventPublisher`/`EventSubscriber` traits with your own Postgres/Redis adapters.
 
 ## Usage — Rust
 
-Define a workflow, register it, and it's reachable over HTTP:
+### Embedded (no HTTP)
+
+Define a workflow and use the orchestrator in-process:
 
 ```rust
-// crates/server/src/workflows/onboard_user.rs
-use domain::{Context, Workflow, WorkflowError};
+use workflow_engine::{
+    Context, Workflow, WorkflowError, Registry, Orchestrator,
+    memory::{MemoryStateStore, MemoryEventBus},
+};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OnboardUserInput { pub user_id: String }
@@ -183,24 +205,27 @@ impl Workflow for OnboardUser {
         })
     }
 }
-```
 
-```rust
-// crates/server/src/main.rs — composition root
+// Wire up the engine (no HTTP needed)
 let mut registry = Registry::new();
 registry.register(OnboardUser);
 registry.subscribe("user.signed_up", "onboard_user", |payload| payload);
 
 let store = MemoryStateStore::new();
 let bus = MemoryEventBus::new();
-let orchestrator = Orchestrator::new(registry, store, bus.clone(), bus);
-let app = api_http::router(orchestrator, RemoteHub::new());
+let orchestrator = Arc::new(Orchestrator::new(registry, store, bus.clone(), bus));
+
+// Trigger directly (no HTTP request)
+let run_id = orchestrator
+    .trigger("onboard_user", serde_json::json!({ "user_id": "u1" }))
+    .await
+    .unwrap();
 ```
 
-### Testing a workflow (no HTTP, no real clock)
+### Testing a workflow (with virtual time)
 
 ```rust
-use testing::test_client;
+use workflow_engine::orchestrator::test::test_client;
 
 #[tokio::test]
 async fn onboarding_completes() {
@@ -225,7 +250,7 @@ async fn onboarding_completes() {
 import { createWorkflowClient, defineWorkflow, defineEvent } from "@workflow-engine/client";
 import { z } from "zod";
 
-// Mirrors crates/server/src/workflows/onboard_user.rs — name + schemas must match.
+// Mirrors examples/http-server/src/workflows/onboard_user.rs — name + schemas must match.
 const onboardUser = defineWorkflow({
   name: "onboard_user",
   input: z.object({ user_id: z.string() }),
@@ -277,14 +302,14 @@ Run either example directly:
 
 ```bash
 cd sdks/typescript
-npx tsc examples/worker-demo.ts --outDir examples-dist \
+bunx tsc examples/worker-demo.ts --outDir examples-dist \
   --module ESNext --target ES2022 --moduleResolution Bundler --esModuleInterop --skipLibCheck
-node examples-dist/worker-demo.js
+bun examples-dist/worker-demo.js
 ```
 
 ## API Endpoints
 
-All routes are defined in `crates/api-http/src/routes.rs`:
+All routes are defined in `examples/http-server/src/routes.rs`:
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -309,20 +334,20 @@ All routes are defined in `crates/api-http/src/routes.rs`:
 ## Testing
 
 ```bash
-cargo test --workspace
+cargo test --lib          # Run library tests with TestClock
+cargo test --workspace    # Run all tests including http-server example
 ```
 
-`crates/server/tests/engine_test.rs` exercises the test harness directly:
-`test_clock_fast_forwards_ctx_sleep` proves a simulated 3600-second
-`ctx.sleep` resolves in well under a second of real time, and
-`test_mock_step_intercepts_execution` proves `mock_step` actually replaces a
-step's real return value rather than being silently ignored.
+Tests use `TestClock` for instant virtual time progression. A simulated 3600-second
+`ctx.sleep` completes in milliseconds, and `mock_step` allows pre-seeding step
+results for testing retry/failure scenarios.
 
 ## Current Limitations
 
-- **Durability**: `adapter-memory` is the only `StateStore` implementation —
-  restarting the server loses all run state. `migrations/` is reserved for
-  the planned Postgres adapter but is currently empty.
+- **Durability**: `memory::MemoryStateStore` is the built-in storage adapter —
+  restarting the process loses all run state. `migrations/` is reserved for
+  a future Postgres adapter but is currently empty. For production persistence,
+  implement the `StateStore` trait with your own database adapter.
 - **TS step checkpointing**: the `Context` passed into a TS worker's
   `handler` does not persist step results through the server's `StateStore`
   — `ctx.step` runs the function inline. A worker restart mid-run re-executes
