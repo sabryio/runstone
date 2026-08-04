@@ -4,33 +4,31 @@ A durable workflow engine with a Rust core and network API. Combines event-drive
 
 ## Architecture
 
-Hexagonal/ports-and-adapters enforced by crate boundaries:
+Consolidated single-crate design with built-in memory adapters:
 
 ```
-domain (zero I/O, traits only)
-  ↑
-  │
-engine ← testing
-  ↑
-  │
-api-http (HTTP adapter - optional)
-  ↑
-  │
-server (HTTP composition root - one reference implementation)
+workflow-engine/
+├── src/               # Core library (all orchestration logic)
+│   ├── workflow.rs    # Workflow trait
+│   ├── context.rs     # Context API  
+│   ├── orchestrator.rs # Orchestrator + test utilities
+│   ├── registry.rs    # Workflow registration
+│   ├── ports.rs       # Trait definitions
+│   ├── memory.rs      # Built-in MemoryStateStore, MemoryEventBus, TestClock
+│   └── ...
+└── examples/
+    └── http-server/   # HTTP API example (optional)
 ```
 
-**Key Point**: The core engine (`domain` + `engine`) has NO HTTP dependencies and can be embedded directly in any Rust application. `api-http` and `server` are **one reference implementation** showing HTTP usage, but you can use the orchestrator in-process (like tests do) or build other adapters (CLI, gRPC, message queue, Lambda, etc.).
+**Key Point**: The core `workflow-engine` library has NO HTTP dependencies. HTTP is just one example of how to expose the engine. You can embed the orchestrator directly in your application, or build adapters for CLI, gRPC, message queues, Lambda, etc.
 
-### Workspace Structure
+### Project Structure
 
-6 crates in `crates/`:
+Single library crate with HTTP example:
 
-- **domain** - Core types (`Workflow`, `Context`, `Event`) and port traits (`StateStore`, `EventPublisher`, `Clock`, `WorkflowInvoker`). Zero I/O, no HTTP dependencies.
-- **engine** - `Orchestrator`, `Registry`, `AdminClient`, `RemoteHub`/`RemoteWorkflow`. No HTTP dependencies - can be embedded in any Rust app.
-- **adapter-memory** - In-memory `StateStore` + broadcast event bus (only current durability backend)
-- **api-http** - Axum routes, thin JSON translation layer. **Optional HTTP adapter** - one way to expose the engine.
-- **server** - **Reference implementation** showing HTTP usage. Composition root that wires concrete adapters. Not required to use the engine.
-- **testing** - `TestClock`, `TestEngine`, in-process test harness (proves engine works without HTTP)
+- **src/** - Core `workflow-engine` library containing all orchestration logic, traits, built-in memory adapters, and test utilities
+- **examples/http-server/** - Reference implementation showing HTTP API usage (Axum routes, example workflows)
+- **tests/** - Integration tests using the in-process test harness
 
 **TypeScript SDK** at `sdks/typescript/` - Client + worker runtime, package name `@workflow-engine/client`
 
@@ -44,7 +42,7 @@ server (HTTP composition root - one reference implementation)
 ### First Time Setup
 
 ```bash
-# Install Rust dependencies (from workspace root)
+# Build the core library
 cargo build
 
 # Build TypeScript SDK
@@ -55,38 +53,40 @@ bun run build
 
 ## Development Commands
 
-### Rust Engine (HTTP Reference Implementation)
+### Core Library
 
 ```bash
-# Run the HTTP server (from workspace root)
-cargo run -p server
-# Listens on http://localhost:8080
+# Build library
+cargo build
 
-# Check health endpoint
-curl http://localhost:8080/health
+# Run library tests (uses TestClock, no HTTP needed)
+cargo test --lib
 
-# Run all tests
-cargo test --workspace
+# Run integration tests
+cargo test
 
-# Run specific crate tests
-cargo test -p domain
-cargo test -p engine
-cargo test -p server
-
-# Build all crates
-cargo build --workspace
-
-# Build release
-cargo build --workspace --release
-
-# Check for compile errors without building
-cargo check --workspace
+# Check for compile errors
+cargo check
 
 # Format code
 cargo fmt --all
 
 # Run clippy
 cargo clippy --workspace
+```
+
+### HTTP Example Server
+
+```bash
+# Run the HTTP example (from workspace root)
+cargo run --bin http-server
+# Listens on http://localhost:8080
+
+# Check health endpoint
+curl http://localhost:8080/health
+
+# Build the example
+cargo build --bin http-server
 ```
 
 ### TypeScript SDK
