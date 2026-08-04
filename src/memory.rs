@@ -10,6 +10,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use chrono::Utc;
+use dashmap::DashMap;
 use futures::stream::BoxStream;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -175,25 +176,18 @@ impl StateStore for MemoryStateStore {
 /// with a matching correlation ID receive only their events; subscribers with
 /// `None` receive all events (fan-out for Registry subscriptions).
 pub struct MemoryEventBus {
-    channels: RwLock<HashMap<String, broadcast::Sender<(Option<String>, serde_json::Value)>>>,
+    channels: DashMap<String, broadcast::Sender<(Option<String>, serde_json::Value)>>,
 }
 
 impl MemoryEventBus {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
-            channels: RwLock::new(HashMap::new()),
+            channels: DashMap::new(),
         })
     }
 
-    async fn sender_for(
-        &self,
-        name: &str,
-    ) -> broadcast::Sender<(Option<String>, serde_json::Value)> {
-        if let Some(tx) = self.channels.read().await.get(name) {
-            return tx.clone();
-        }
-        let mut guard = self.channels.write().await;
-        guard
+    fn sender_for(&self, name: &str) -> broadcast::Sender<(Option<String>, serde_json::Value)> {
+        self.channels
             .entry(name.to_string())
             .or_insert_with(|| broadcast::channel(256).0)
             .clone()
@@ -203,7 +197,7 @@ impl MemoryEventBus {
 impl Default for MemoryEventBus {
     fn default() -> Self {
         Self {
-            channels: RwLock::new(HashMap::new()),
+            channels: DashMap::new(),
         }
     }
 }
@@ -216,7 +210,7 @@ impl EventPublisher for MemoryEventBus {
         correlation_id: Option<&str>,
         payload: serde_json::Value,
     ) -> Result<(), WorkflowError> {
-        let tx = self.sender_for(name).await;
+        let tx = self.sender_for(name);
         let _ = tx.send((correlation_id.map(|s| s.to_string()), payload));
         Ok(())
     }
@@ -229,7 +223,7 @@ impl EventSubscriber for MemoryEventBus {
         name: &str,
         correlation_id: Option<&str>,
     ) -> Result<BoxStream<'static, serde_json::Value>, WorkflowError> {
-        let tx = self.sender_for(name).await;
+        let tx = self.sender_for(name);
         let rx = tx.subscribe();
         let owned_id: Option<String> = correlation_id.map(|s| s.to_string());
         let stream = BroadcastStream::new(rx).filter_map(|r| r.ok()).filter_map(
