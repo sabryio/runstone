@@ -20,6 +20,42 @@ interface LeaseResponse {
 //
 // This gives Rust Context::step parity: crash-safe, idempotent, and efficient.
 
+async function pollForCompletion(
+  baseUrl: string,
+  runId: string,
+  timeoutMs: number = 300_000, // 5 minutes default
+): Promise<unknown> {
+  const deadline = Date.now() + timeoutMs;
+  const pollInterval = 500; // Poll every 500ms
+
+  while (Date.now() < deadline) {
+    const res = await fetch(`${baseUrl}/runs/${runId}`);
+    if (!res.ok) {
+      throw new Error(`Failed to poll run ${runId}: ${res.status} ${await res.text()}`);
+    }
+
+    const snapshot = await res.json();
+    const status = snapshot.status;
+
+    if ("Completed" in status) {
+      return status.Completed.output;
+    }
+
+    if ("Failed" in status) {
+      throw new Error(`Workflow run ${runId} failed: ${status.Failed.error}`);
+    }
+
+    if ("Cancelled" in status) {
+      throw new Error(`Workflow run ${runId} was cancelled`);
+    }
+
+    // Still running or pending — wait and poll again
+    await new Promise((r) => setTimeout(r, pollInterval));
+  }
+
+  throw new Error(`Workflow call timed out after ${timeoutMs}ms waiting for run ${runId}`);
+}
+
 async function fetchStepCache(
   baseUrl: string,
   runId: string,
@@ -47,7 +83,7 @@ function makeContext(
   runId: string,
   stepCache: Map<string, unknown>,
 ): WorkflowContext {
-  return {
+  const context: WorkflowContext = {
     async step<T>(name: string, fn: () => Promise<T>): Promise<T> {
       // 1. Cache hit → replay without executing fn or touching the network.
       if (stepCache.has(name)) {
@@ -104,10 +140,50 @@ function makeContext(
       return event.schema.parse(body.payload) as T;
     },
 
+    async call<In, Out>(
+      workflow: WorkflowDefinition<In, Out> | string,
+      input: In,
+      opts?: { timeoutMs?: number },
+    ): Promise<Out> {
+      // Extract workflow name
+      const workflowName = typeof workflow === "string" ? workflow : workflow.name;
+
+      // Wrap in ctx.step() for automatic checkpointing — on retry, returns
+      // cached result without re-triggering the callee (idempotent).
+      return await context.step<Out>(`__call:${workflowName}`, async () => {
+        context.log(`calling workflow '${workflowName}'`);
+
+        // Trigger the workflow via HTTP
+        const triggerRes = await fetch(`${baseUrl}/trigger/${workflowName}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ input }),
+        });
+
+        if (!triggerRes.ok) {
+          throw new Error(
+            `Failed to trigger workflow '${workflowName}': ${triggerRes.status} ${await triggerRes.text()}`,
+          );
+        }
+
+        const { run_id: calleeRunId } = (await triggerRes.json()) as { run_id: string };
+        context.log(`workflow '${workflowName}' triggered (run: ${calleeRunId})`);
+
+        // Poll for completion
+        const timeoutMs = opts?.timeoutMs ?? 300_000; // 5 minutes default
+        const output = await pollForCompletion(baseUrl, calleeRunId, timeoutMs);
+
+        context.log(`workflow '${workflowName}' completed (run: ${calleeRunId})`);
+        return output as Out;
+      });
+    },
+
     log(message: string): void {
       console.log(`[workflow] ${message}`);
     },
   };
+
+  return context;
 }
 
 // ── Worker ─────────────────────────────────────────────────────────────────

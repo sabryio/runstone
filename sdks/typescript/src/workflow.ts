@@ -53,11 +53,10 @@ export function defineEvent<T>(name: string, schema: ZodType<T>): EventDefinitio
 }
 
 /**
- * ISP: the same three durability primitives as Rust's Context — step, sleep,
- * waitForEvent — nothing about transport or persistence leaks through here.
- * Implemented today only inside a TS worker runtime (not part of this SDK
- * package yet); declared here so `handler` signatures type-check now and a
- * worker package can implement this interface later without an API change.
+ * ISP: the same durability primitives as Rust's Context — step, sleep,
+ * waitForEvent, call — nothing about transport or persistence leaks through here.
+ * Implemented inside the TS worker runtime; declared here so `handler` signatures
+ * type-check correctly.
  */
 export interface Context {
   step<T>(name: string, fn: () => Promise<T>): Promise<T>;
@@ -74,5 +73,30 @@ export interface Context {
     event: EventDefinition<T>,
     opts?: { correlationId?: string; timeoutMs?: number },
   ): Promise<T>;
+  /**
+   * Invokes another workflow synchronously and waits for its result.
+   * The called workflow executes as a separate run with its own run_id.
+   * This call is checkpointed — on retry, returns the cached result without
+   * re-executing the callee (idempotent).
+   *
+   * @param workflow - Workflow definition or name string
+   * @param input - Input data for the workflow (must match its input schema)
+   * @param opts - Optional timeout in milliseconds (defaults to remaining workflow timeout)
+   * @returns The workflow's output
+   *
+   * @example
+   * ```typescript
+   * // With workflow definition (type-safe, inferred types)
+   * const result = await ctx.call(chatCompletion, { messages: [...] });
+   *
+   * // With workflow name (manual types)
+   * const result = await ctx.call<In, Out>("chat_completion", { messages: [...] });
+   * ```
+   */
+  call<In, Out>(
+    workflow: WorkflowDefinition<In, Out> | string,
+    input: In,
+    opts?: { timeoutMs?: number },
+  ): Promise<Out>;
   log(message: string): void;
 }

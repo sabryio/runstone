@@ -117,39 +117,25 @@ export const summarizeContent = defineWorkflow({
     });
 
     // Step 3: Call the shared chat completion workflow (like step.invoke)
-    // This is a globally rate-limited function that multiple workflows can use
-    const completion = await ctx.step("generate-summary-via-gpt-4", async () => {
-      ctx.log("invoking GPT-4 via shared workflow");
-      
-      // ctx.call() invokes another workflow and waits for its result
-      // This is like Inngest's step.invoke() for shared, rate-limited functions
-      return await ctx.call<
-        { messages: Array<{ role: string; content: string }> },
+    // Passing the workflow definition directly provides full type inference!
+    const completion = await ctx.call(chatCompletion, {
+      messages: [
         {
-          id: string;
-          choices: Array<{
-            message: { role: string; content: string };
-          }>;
-        }
-      >("chat_completion", {
-        messages: [
-          {
-            role: "system",
-            content:
-              "You are a helpful assistant that summarizes content for product launches.",
-          },
-          {
-            role: "user",
-            content: `Question: Summarize my content: \n${transcript}. \nInformation: ${results.matches
-              .map((m) => m.text)
-              .join(". ")}`,
-          },
-        ],
-      });
+          role: "system" as const,
+          content:
+            "You are a helpful assistant that summarizes content for product launches.",
+        },
+        {
+          role: "user" as const,
+          content: `Question: Summarize my content: \n${transcript}. \nInformation: ${results.matches
+            .map((m) => m.text)
+            .join(". ")}`,
+        },
+      ],
     });
 
-    // Extract the summary from the completion
-    const summary = completion.choices[0].message.content;
+    // Extract the summary from the completion (fully typed!)
+    const summary = completion.choices[0]?.message.content ?? "";
 
     // Step 4: Save the summary to the database
     const summaryId = await ctx.step("save-to-db", async () => {
