@@ -13,11 +13,12 @@ import type {
 import { isTerminal } from "../domain/types.js";
 import type { EventDefinition, WorkflowDefinition } from "../domain/workflow.js";
 import type { PublishResponse } from "./wire.js";
+import * as API from "./endpoints.js";
 
 // DIP: HttpWorkflowClient implements WorkflowClient interface
 // Future WebSocketClient or GrpcClient would implement the same interface (LSP)
 class HttpWorkflowClient implements WorkflowClient {
-  constructor(private readonly baseUrl: string) {}
+  constructor(private readonly baseUrl: string) { }
 
   get url(): string {
     return this.baseUrl;
@@ -55,7 +56,7 @@ class HttpWorkflowClient implements WorkflowClient {
       input,
       idempotency_key: opts?.idempotencyKey ?? null,
     };
-    const { run_id } = await this.request<{ run_id: RunId }>(`/trigger/${def.name}`, {
+    const { run_id } = await this.request<{ run_id: RunId }>(API.TRIGGER(def.name), {
       method: "POST",
       body: JSON.stringify(body),
     });
@@ -74,7 +75,7 @@ class HttpWorkflowClient implements WorkflowClient {
         message: "scheduled time must be in the future",
       });
     }
-    const { run_id } = await this.request<{ run_id: RunId }>(`/schedule/${def.name}`, {
+    const { run_id } = await this.request<{ run_id: RunId }>(API.SCHEDULE(def.name), {
       method: "POST",
       body: JSON.stringify({ input, at: at.toISOString() }),
     });
@@ -83,7 +84,7 @@ class HttpWorkflowClient implements WorkflowClient {
 
   async publish<T>(event: EventDefinition<T>, payload: T): Promise<EventHandle> {
     event.schema.parse(payload);
-    const { event_id } = await this.request<PublishResponse>(`/publish/${event.name}`, {
+    const { event_id } = await this.request<PublishResponse>(API.PUBLISH(event.name), {
       method: "POST",
       body: JSON.stringify({ payload }),
     });
@@ -105,25 +106,25 @@ class HttpWorkflowClient implements WorkflowClient {
         params.set("limit", String(n));
         return query;
       },
-      list: () => this.request<Paginated<RunSnapshot>>(`/runs?${params.toString()}`),
+      list: () => this.request<Paginated<RunSnapshot>>(`${API.RUNS()}?${params.toString()}`),
     };
     return query;
   }
 
   async cancel(id: RunId): Promise<void> {
-    await this.request<void>(`/runs/${id}/cancel`, { method: "POST" });
+    await this.request<void>(API.RUN_CANCEL(id), { method: "POST" });
   }
 
   async retry(id: RunId): Promise<void> {
-    await this.request<void>(`/runs/${id}/retry`, { method: "POST" });
+    await this.request<void>(API.RUN_RETRY(id), { method: "POST" });
   }
 
   async history(id: RunId): Promise<StepRecord[]> {
-    return this.request<StepRecord[]>(`/runs/${id}/history`);
+    return this.request<StepRecord[]>(API.RUN_HISTORY(id));
   }
 
   async health(): Promise<{ status: string; workflows: string[] }> {
-    return this.request(`/health`);
+    return this.request(API.HEALTH());
   }
 
   private makeEventHandle(eventId: RunId): EventHandle {
@@ -135,7 +136,7 @@ class HttpWorkflowClient implements WorkflowClient {
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
           const page = await this.request<Paginated<RunSnapshot>>(
-            `/runs?event_id=${encodeURIComponent(eventId)}`,
+            `${API.RUNS()}?event_id=${encodeURIComponent(eventId)}`,
           );
           if (page.items.length > 0) {
             return page.items.map((r) => this.makeHandle<Out>(r.id));
@@ -151,7 +152,7 @@ class HttpWorkflowClient implements WorkflowClient {
   }
 
   private makeHandle<Out>(id: RunId): RunHandle<Out> {
-    const getSnapshot = () => this.request<RunSnapshot>(`/runs/${id}`);
+    const getSnapshot = () => this.request<RunSnapshot>(API.RUN(id));
     return {
       id,
       status: async () => (await getSnapshot()).status,

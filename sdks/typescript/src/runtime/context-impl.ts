@@ -2,6 +2,7 @@ import type { Context } from "../domain/context.js";
 import type { EventDefinition, WorkflowDefinition } from "../domain/workflow.js";
 import type { RunId } from "../domain/types.js";
 import type { FetchRequest, FetchResponse, WaitEventResponse } from "../transport/wire.js";
+import * as API from "../transport/endpoints.js";
 import { fetchStepCache, writeStepResult } from "./step-cache.js";
 
 async function pollForCompletion(
@@ -13,7 +14,7 @@ async function pollForCompletion(
   const pollInterval = 500;
 
   while (Date.now() < deadline) {
-    const res = await fetch(`${baseUrl}/runs/${runId}`);
+    const res = await fetch(`${baseUrl}${API.RUN(runId)}`);
     if (!res.ok) {
       throw new Error(`Failed to poll run ${runId}: ${res.status} ${await res.text()}`);
     }
@@ -83,13 +84,13 @@ export function createContext(
       const correlationId = opts?.correlationId ?? runId;
       const timeoutMs = opts?.timeoutMs ?? 25_000;
       const url =
-        `${baseUrl}/internal/events/${encodeURIComponent(event.name)}` +
+        `${baseUrl}${API.INTERNAL_EVENTS(event.name)}` +
         `?correlation_id=${encodeURIComponent(correlationId)}&timeout_ms=${timeoutMs}`;
       const res = await fetch(url);
       if (res.status === 204) {
         throw new Error(
           `waitForEvent timed out after ${timeoutMs}ms waiting for '${event.name}' ` +
-            `(correlation_id: '${correlationId}')`,
+          `(correlation_id: '${correlationId}')`,
         );
       }
       if (!res.ok) {
@@ -109,7 +110,7 @@ export function createContext(
       return await context.step<Out>(`__call:${workflowName}`, async () => {
         context.log(`calling workflow '${workflowName}'`);
 
-        const triggerRes = await fetch(`${baseUrl}/trigger/${workflowName}`, {
+        const triggerRes = await fetch(`${baseUrl}${API.TRIGGER(workflowName)}`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ input }),
@@ -150,7 +151,7 @@ export function createContext(
         body: init?.body,
         timeout_ms: init?.timeoutMs,
       };
-      const res = await fetch(`${baseUrl}/internal/fetch/${runId}`, {
+      const res = await fetch(`${baseUrl}${API.INTERNAL_FETCH(runId)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(reqBody),
@@ -167,7 +168,7 @@ export function createContext(
     realtime: {
       async publish<T>(stepName: string, channel: string, topic: string, message: T): Promise<void> {
         await context.step(stepName, async () => {
-          const res = await fetch(`${baseUrl}/internal/realtime/publish`, {
+          const res = await fetch(`${baseUrl}${API.INTERNAL_REALTIME_PUBLISH()}`, {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({

@@ -1,5 +1,6 @@
 import type { WorkflowDefinition } from "../domain/workflow.js";
 import type { SubscriptionEntry } from "../transport/wire.js";
+import * as API from "../transport/endpoints.js";
 import { createContext, fetchStepCache } from "./context-impl.js";
 
 interface LeaseResponse {
@@ -40,7 +41,7 @@ export function createWorker(opts: WorkerOptions): Worker {
       .filter((w) => w.on != null)
       .map((w) => ({ event: w.on!.name, workflow: w.name }));
 
-    const res = await fetch(`${baseUrl}/internal/workers`, {
+    const res = await fetch(`${baseUrl}${API.INTERNAL_WORKERS()}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -65,7 +66,7 @@ export function createWorker(opts: WorkerOptions): Worker {
 
   async function unregister(): Promise<void> {
     try {
-      await fetch(`${baseUrl}/internal/workers/${workerId}`, { method: "DELETE" });
+      await fetch(`${baseUrl}${API.INTERNAL_WORKER(workerId)}`, { method: "DELETE" });
     } catch {
       // Best-effort
     }
@@ -76,7 +77,7 @@ export function createWorker(opts: WorkerOptions): Worker {
     controllers.add(controller);
     let res: Response;
     try {
-      res = await fetch(`${baseUrl}/internal/lease/${def.name}`, {
+      res = await fetch(`${baseUrl}${API.INTERNAL_LEASE(def.name)}`, {
         signal: controller.signal,
       });
     } finally {
@@ -97,13 +98,13 @@ export function createWorker(opts: WorkerOptions): Worker {
       const output = await def.handler(ctx, input);
       def.output.parse(output);
 
-      await fetch(`${baseUrl}/internal/complete/${runId}`, {
+      await fetch(`${baseUrl}${API.INTERNAL_COMPLETE(runId)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ ok: { output } }),
       });
     } catch (err) {
-      await fetch(`${baseUrl}/internal/complete/${runId}`, {
+      await fetch(`${baseUrl}${API.INTERNAL_COMPLETE(runId)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({

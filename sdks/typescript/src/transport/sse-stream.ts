@@ -1,4 +1,5 @@
 import type { ChannelDefinition, ChannelMessage } from "../domain/channel.js";
+import * as API from "./endpoints.js";
 
 // Internal wire format from SSE (untyped)
 interface RawChannelMessage {
@@ -34,7 +35,7 @@ export async function subscribe<Topics extends Record<string, unknown>>(
     params.set("run_id", filter.runId);
   }
 
-  const subscribeUrl = `${client.url}/channels/${channel.name}/subscribe?${params}`;
+  const subscribeUrl = `${client.url}${API.CHANNEL_SUBSCRIBE(channel.name)}?${params}`;
   const abortController = new AbortController();
 
   const response = await fetch(subscribeUrl, {
