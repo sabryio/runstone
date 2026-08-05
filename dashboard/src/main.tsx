@@ -9,12 +9,13 @@ import { queryClient } from "./lib/query-client.ts";
 import { routeTree } from "./routeTree.gen.ts";
 
 import "./index.css";
+import Loader from "./components/shared/loader.tsx";
 
 const router = createRouter({
   routeTree,
   defaultPreload: "intent",
   scrollRestoration: true,
-  defaultPendingComponent: () => <p>loading...</p>,
+  defaultPendingComponent: () => <Loader />,
   context: { queryClient },
   Wrap: function WrapComponent({ children }: { children: React.ReactNode }) {
     return (
