@@ -1,10 +1,10 @@
-import type { ApiErrorBody } from "./wire.js";
+// Domain errors — thrown by client operations, not transport-specific
+export interface ApiErrorBody {
+  error: string;
+  message: string;
+}
 
-/**
- * SRP: one error type, carrying the same structured "kind" the Rust side
- * exposes (not_found, unknown_workflow, invalid_input, concurrency_limit,
- * cancelled, internal) — callers branch on `.kind`, never on message text.
- */
+// SRP: carries structured error kind from server, enabling consumers to branch on .kind not message text
 export class WorkflowClientError extends Error {
   readonly kind: string;
   readonly status: number;
@@ -21,7 +21,7 @@ export class WorkflowClientError extends Error {
   }
 }
 
-/** Thrown by ctx-side non-retryable failures — mirrors WorkflowError::Fatal. */
+// Mirrors WorkflowError::Fatal — non-retryable workflow execution failure
 export class NonRetryableError extends Error {
   constructor(message: string) {
     super(message);

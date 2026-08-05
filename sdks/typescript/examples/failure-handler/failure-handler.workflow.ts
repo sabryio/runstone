@@ -1,5 +1,4 @@
-import { defineWorkflow } from "../../src/index.js";
-import { workflowRunFailed } from "../../src/events.js";
+import { defineWorkflow, workflowRunFailed } from "../../src/index.js";
 import { z } from "zod";
 
 // ── Mock Datadog client ────────────────────────────────────────────────────

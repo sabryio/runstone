@@ -1,68 +1,23 @@
-import { WorkflowClientError } from "./errors.js";
-import type { WorkflowDefinition, EventDefinition } from "./workflow.js";
-import type { ApiErrorBody, Paginated, PublishResponse, RunId, RunSnapshot, RunStatus, StepRecord } from "./wire.js";
-import { isTerminal } from "./wire.js";
+import { WorkflowClientError, type ApiErrorBody } from "../domain/errors.js";
+import type {
+  EventHandle,
+  Paginated,
+  RunHandle,
+  RunId,
+  RunQuery,
+  RunSnapshot,
+  RunStatus,
+  StepRecord,
+  WorkflowClient,
+} from "../domain/types.js";
+import { isTerminal } from "../domain/types.js";
+import type { EventDefinition, WorkflowDefinition } from "../domain/workflow.js";
+import type { PublishResponse } from "./wire.js";
 
-export interface RunHandle<Out> {
-  readonly id: RunId;
-  status(): Promise<RunStatus>;
-  wait(opts?: { timeoutMs?: number; pollIntervalMs?: number }): Promise<Out>;
-}
-
-// ISP: EventHandle is separate from RunHandle — callers that publish events
-// and want to track spawned runs get this; callers that only trigger directly
-// never see it.
-export interface EventHandle {
-  /** The event ID returned by POST /publish/:event. */
-  readonly id: RunId;
-  /**
-   * Polls GET /runs?event_id=... until at least one run exists, then returns
-   * a RunHandle for each run the event spawned (fan-out: one per subscriber).
-   * Pass the expected output type as a type argument: event.runs<MyOutput>()
-   */
-  runs<Out = unknown>(opts?: { timeoutMs?: number; pollIntervalMs?: number }): Promise<RunHandle<Out>[]>;
-}
-
-export interface RunQuery {
-  workflow(name: string): RunQuery;
-  limit(n: number): RunQuery;
-  list(): Promise<Paginated<RunSnapshot>>;
-}
-
-export interface WorkflowClient {
-  readonly url: string;
-
-  trigger<In, Out>(
-    def: WorkflowDefinition<In, Out>,
-    input: In,
-    opts?: { idempotencyKey?: string },
-  ): Promise<RunHandle<Out>>;
-
-  // ISP: schedule() is separate from trigger() — callers that never schedule
-  // don't need to know about Date semantics or the /schedule endpoint.
-  schedule<In, Out>(
-    def: WorkflowDefinition<In, Out>,
-    input: In,
-    at: Date,
-  ): Promise<RunHandle<Out>>;
-
-  publish<T>(event: EventDefinition<T>, payload: T): Promise<EventHandle>;
-
-  run<Out = unknown>(id: RunId): Promise<RunHandle<Out>>;
-  runs(): RunQuery;
-  cancel(id: RunId): Promise<void>;
-  retry(id: RunId): Promise<void>;
-  history(id: RunId): Promise<StepRecord[]>;
-  health(): Promise<{ status: string; workflows: string[] }>;
-}
-
-/**
- * DIP: createWorkflowClient returns the WorkflowClient interface, never this
- * concrete class — a future WebSocket or gRPC transport is a drop-in
- * substitute (LSP) with zero change at call sites.
- */
+// DIP: HttpWorkflowClient implements WorkflowClient interface
+// Future WebSocketClient or GrpcClient would implement the same interface (LSP)
 class HttpWorkflowClient implements WorkflowClient {
-  constructor(private readonly baseUrl: string) { }
+  constructor(private readonly baseUrl: string) {}
 
   get url(): string {
     return this.baseUrl;
@@ -77,9 +32,10 @@ class HttpWorkflowClient implements WorkflowClient {
       let body: ApiErrorBody;
       try {
         const parsed = await res.json();
-        body = parsed != null && typeof parsed === "object"
-          ? parsed as ApiErrorBody
-          : { error: "unknown", message: res.statusText || `HTTP ${res.status}` };
+        body =
+          parsed != null && typeof parsed === "object"
+            ? (parsed as ApiErrorBody)
+            : { error: "unknown", message: res.statusText || `HTTP ${res.status}` };
       } catch {
         body = { error: "unknown", message: res.statusText || `HTTP ${res.status}` };
       }
@@ -94,7 +50,7 @@ class HttpWorkflowClient implements WorkflowClient {
     input: In,
     opts?: { idempotencyKey?: string },
   ): Promise<RunHandle<Out>> {
-    def.input.parse(input); // fail fast, client-side, before a network round trip
+    def.input.parse(input);
     const body = {
       input,
       idempotency_key: opts?.idempotencyKey ?? null,
@@ -113,7 +69,10 @@ class HttpWorkflowClient implements WorkflowClient {
   ): Promise<RunHandle<Out>> {
     def.input.parse(input);
     if (at.getTime() <= Date.now()) {
-      throw new WorkflowClientError(400, { error: "invalid_schedule_time", message: "scheduled time must be in the future" });
+      throw new WorkflowClientError(400, {
+        error: "invalid_schedule_time",
+        message: "scheduled time must be in the future",
+      });
     }
     const { run_id } = await this.request<{ run_id: RunId }>(`/schedule/${def.name}`, {
       method: "POST",
@@ -206,13 +165,22 @@ class HttpWorkflowClient implements WorkflowClient {
           if (isTerminal(snapshot.status)) {
             if (snapshot.status.state === "completed") return snapshot.status.output as Out;
             if (snapshot.status.state === "failed") {
-              throw new WorkflowClientError(500, { error: "run_failed", message: snapshot.status.error });
+              throw new WorkflowClientError(500, {
+                error: "run_failed",
+                message: snapshot.status.error,
+              });
             }
-            throw new WorkflowClientError(409, { error: "cancelled", message: `run ${id} was cancelled` });
+            throw new WorkflowClientError(409, {
+              error: "cancelled",
+              message: `run ${id} was cancelled`,
+            });
           }
           await new Promise((r) => setTimeout(r, pollIntervalMs));
         }
-        throw new WorkflowClientError(408, { error: "timeout", message: `run ${id} did not complete in time` });
+        throw new WorkflowClientError(408, {
+          error: "timeout",
+          message: `run ${id} did not complete in time`,
+        });
       },
     };
   }
