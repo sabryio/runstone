@@ -193,7 +193,10 @@ impl Context {
     ) -> Result<E, WorkflowError> {
         let mut stream = self.subscriber.subscribe(E::NAME, correlation_id).await?;
         match tokio::time::timeout(timeout, stream.next()).await {
-            Ok(Some(payload)) => {
+            // A delivery gap (lag) must fail the wait — retrying blind could
+            // double-execute the side effect this event was supposed to gate.
+            Ok(Some(Err(e))) => Err(e),
+            Ok(Some(Ok(payload))) => {
                 serde_json::from_value(payload).map_err(|e| WorkflowError::Internal(e.to_string()))
             }
             Ok(None) => Err(WorkflowError::Internal(format!(

@@ -1,5 +1,5 @@
 use crate::application::remote::RemoteHub;
-use crate::{Context, ErasedWorkflow, WorkflowConfig, WorkflowError};
+use crate::{Context, ErasedWorkflow, RunId, WorkflowConfig, WorkflowError};
 use futures::future::BoxFuture;
 use std::sync::Arc;
 
@@ -52,6 +52,12 @@ impl ErasedWorkflow for RemoteWorkflow {
         let name = self.name.clone();
         Box::pin(async move {
             let (tx, rx) = tokio::sync::oneshot::channel();
+
+            let _guard = PendingGuard {
+                hub: hub.clone(),
+                run_id,
+            };
+
             hub.enqueue(&name, run_id, input, tx).await?;
             let outcome = rx.await.map_err(|_| {
                 WorkflowError::Internal("remote worker disconnected before completing".into())
@@ -62,5 +68,20 @@ impl ErasedWorkflow for RemoteWorkflow {
                 attempt: 1,
             })
         })
+    }
+}
+
+// If this future is dropped before the worker completes the run
+// (engine cancel, attempt timeout), remove our pending entry —
+// otherwise the completion channel leaks in the hub and this
+// run id can never be completed or retried cleanly.
+struct PendingGuard {
+    hub: Arc<RemoteHub>,
+    run_id: RunId,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.hub.abandon(self.run_id);
     }
 }

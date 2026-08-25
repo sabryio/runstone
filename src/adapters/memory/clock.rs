@@ -2,7 +2,7 @@ use crate::ports::Clock;
 use async_trait::async_trait;
 use std::time::Duration;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use std::sync::Arc;
 
 pub struct RealClock;
@@ -22,13 +22,13 @@ impl Clock for RealClock {
 ///
 /// Drop-in substitute for `RealClock` that enables instant time progression
 /// in tests without waiting for actual duration to elapse.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub struct TestClock {
     elapsed: tokio::sync::watch::Sender<Duration>,
     total: std::sync::Mutex<Duration>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 impl TestClock {
     pub fn new() -> Arc<Self> {
         let (tx, _rx) = tokio::sync::watch::channel(Duration::ZERO);
@@ -47,7 +47,7 @@ impl TestClock {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 #[async_trait]
 impl Clock for TestClock {
     async fn sleep(&self, duration: Duration) {

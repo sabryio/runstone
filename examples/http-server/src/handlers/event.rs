@@ -25,7 +25,10 @@ pub async fn wait_event(
         .await
         .map_err(ApiWrap)?;
     match tokio::time::timeout(timeout, stream.next()).await {
-        Ok(Some(payload)) => Ok(Json(WaitEventResponse { payload }).into_response()),
+        // A delivery gap (lag) is a real error — reporting 204 would make the
+        // client believe "no event yet" when events were actually dropped.
+        Ok(Some(Err(e))) => Err(ApiWrap(e)),
+        Ok(Some(Ok(payload))) => Ok(Json(WaitEventResponse { payload }).into_response()),
         _ => Ok(StatusCode::NO_CONTENT.into_response()),
     }
 }

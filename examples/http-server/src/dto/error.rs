@@ -30,6 +30,9 @@ impl IntoResponse for ApiWrap<WorkflowError> {
                 (StatusCode::TOO_MANY_REQUESTS, "concurrency_limit")
             }
             WorkflowError::Cancelled { .. } => (StatusCode::CONFLICT, "cancelled"),
+            WorkflowError::InvalidTransition { .. } => {
+                (StatusCode::CONFLICT, "invalid_transition")
+            }
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };
         let body = ApiError {

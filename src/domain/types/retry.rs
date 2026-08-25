@@ -46,9 +46,10 @@ impl Default for RetryPolicy {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoinPolicy {
-    /// Returns the first error encountered (results still await full completion
-    /// in this MVP — true early-cancel-on-failure is a follow-up, not built yet).
+    /// Returns the first error as soon as it arrives; still-pending futures
+    /// are dropped, which cancels them mid-`.await` (real cancellation).
     FailFast,
+    /// Waits for every future and returns the first error if any failed.
     CollectAll,
 }
 

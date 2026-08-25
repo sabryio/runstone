@@ -9,5 +9,5 @@ pub use event_bus::MemoryEventBus;
 pub use realtime::BroadcastRealtimeBus;
 pub use state::MemoryStateStore;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub use clock::TestClock;

@@ -196,6 +196,7 @@ The engine can run entirely in-process — no HTTP server needed:
 ```rust
 use workflow_engine::{
     Context, Workflow, WorkflowError, Registry, Orchestrator,
+    BroadcastRealtimeBus,
     memory::{MemoryStateStore, MemoryEventBus},
 };
 use futures::future::BoxFuture;
@@ -232,7 +233,13 @@ registry.register(ProcessOrder);
 
 let store = MemoryStateStore::new();
 let bus = MemoryEventBus::new();
-let orchestrator = Arc::new(Orchestrator::new(registry, store, bus.clone(), bus));
+let orchestrator = Orchestrator::new(
+    registry,
+    store,
+    bus.clone(),
+    bus,
+    Arc::new(BroadcastRealtimeBus::new()),
+);
 
 let run_id = orchestrator
     .trigger("process_order", serde_json::json!({ "order_id": "o123" }))

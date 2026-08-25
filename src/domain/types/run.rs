@@ -20,6 +20,17 @@ impl RunStatus {
             RunStatus::Completed { .. } | RunStatus::Failed { .. } | RunStatus::Cancelled
         )
     }
+
+    /// Stable snake_case label for logs and error messages.
+    pub fn label(&self) -> &'static str {
+        match self {
+            RunStatus::Pending => "pending",
+            RunStatus::Running => "running",
+            RunStatus::Completed { .. } => "completed",
+            RunStatus::Failed { .. } => "failed",
+            RunStatus::Cancelled => "cancelled",
+        }
+    }
 }
 
 /// Read-model returned by StateStore/RunReader and serialized straight over HTTP —

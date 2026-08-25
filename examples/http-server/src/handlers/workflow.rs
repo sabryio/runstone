@@ -1,11 +1,11 @@
 use crate::dto::{
-    ApiResult, ApiWrap, PublishRequest, PublishResponse, ScheduleRequest, TriggerRequest,
-    TriggerResponse,
+    ApiResult, ApiWrap, FailedDelivery, PublishRequest, PublishResponse, ScheduleRequest,
+    TriggerRequest, TriggerResponse,
 };
 use axum::extract::{Path, State};
 use axum::Json;
 use std::sync::Arc;
-use workflow_engine::Orchestrator;
+use workflow_engine::{FanoutDelivery, Orchestrator};
 
 pub async fn trigger(
     State(orch): State<Arc<Orchestrator>>,
@@ -37,9 +37,26 @@ pub async fn publish(
     Path(event): Path<String>,
     Json(req): Json<PublishRequest>,
 ) -> Result<Json<PublishResponse>, ApiWrap<workflow_engine::WorkflowError>> {
-    let event_id = orch
+    let (event_id, deliveries) = orch
         .publish_correlated(&event, req.correlation_id.as_deref(), req.payload)
         .await
         .map_err(ApiWrap)?;
-    Ok(Json(PublishResponse { event_id }))
+    let split: (Vec<&FanoutDelivery>, Vec<&FanoutDelivery>) = deliveries
+        .iter()
+        .partition(|d| d.result.is_ok());
+    Ok(Json(PublishResponse {
+        event_id,
+        triggered: split.0.iter().map(|d| d.workflow.clone()).collect(),
+        failed: split
+            .1
+            .iter()
+            .map(|d| FailedDelivery {
+                workflow: d.workflow.clone(),
+                error: match &d.result {
+                    Err(e) => e.to_string(),
+                    Ok(_) => unreachable!("partitioned as failed"),
+                },
+            })
+            .collect(),
+    }))
 }

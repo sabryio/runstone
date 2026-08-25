@@ -28,6 +28,10 @@ pub trait StateStore: RunReader {
         event_id: Option<RunId>,
     ) -> Result<(), WorkflowError>;
 
+    /// Appends a step checkpoint. Implementations SHOULD reject records for
+    /// unknown runs (`NotFound`) and terminal runs (`InvalidTransition`) — a
+    /// silently-accepted orphan checkpoint defeats the durability this log
+    /// exists for.
     async fn record_step(&self, record: StepRecord) -> Result<(), WorkflowError>;
 
     /// Returns a cached result if this step already ran for this run (replay-on-crash).
@@ -37,12 +41,29 @@ pub trait StateStore: RunReader {
         step: &str,
     ) -> Result<Option<Result<serde_json::Value, String>>, WorkflowError>;
 
+    /// Writes a run status. Implementations SHOULD enforce a minimal state
+    /// machine: once a run is `Completed` or `Cancelled`, only an explicit
+    /// restart (`Running`) may leave that state — every other overwrite
+    /// (e.g. cancelling a completed run, resurrecting it as `Failed`) must be
+    /// rejected so terminal results are never silently destroyed.
     async fn set_status(&self, id: RunId, status: RunStatus) -> Result<(), WorkflowError>;
 
     /// Idempotency support: returns the existing RunId if this key was seen before.
     async fn find_by_idempotency_key(&self, key: &str) -> Result<Option<RunId>, WorkflowError>;
 
     async fn put_idempotency_key(&self, key: &str, run: RunId) -> Result<(), WorkflowError>;
+
+    /// Atomic insert-or-get for idempotent triggering. Returns `Ok(None)` when
+    /// `run` won the key (first caller), or `Ok(Some(existing))` when another
+    /// run already holds it — callers must treat that run as the canonical one
+    /// for the key. This is what makes concurrent `trigger_idempotent` calls
+    /// race-free; `find_by_idempotency_key` + `put_idempotency_key` is NOT
+    /// (check-then-act across two awaits lets both callers through).
+    async fn put_idempotency_key_if_absent(
+        &self,
+        key: &str,
+        run: RunId,
+    ) -> Result<Option<RunId>, WorkflowError>;
 }
 
 /// DIP: Context::sleep delegates to this instead of calling tokio::time
@@ -73,11 +94,16 @@ pub trait EventSubscriber: Send + Sync {
     /// Subscribe to events named `name`. `correlation_id: Some(id)` filters
     /// the stream to only events published with that exact ID.
     /// `correlation_id: None` receives all events for that name (fan-out).
+    ///
+    /// The stream yields `Err` when delivery was interrupted (e.g. a slow
+    /// consumer lagged behind and missed events) — implementers must surface
+    /// that instead of silently resuming, or waiters can hang forever waiting
+    /// for an event that was dropped.
     async fn subscribe(
         &self,
         name: &str,
         correlation_id: Option<&str>,
-    ) -> Result<BoxStream<'static, serde_json::Value>, WorkflowError>;
+    ) -> Result<BoxStream<'static, Result<serde_json::Value, WorkflowError>>, WorkflowError>;
 }
 
 // DIP: Orchestrator and Context depend on this trait, not the concrete broadcast adapter

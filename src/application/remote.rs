@@ -17,16 +17,30 @@ pub struct Lease {
     pub input: serde_json::Value,
 }
 
+/// An outstanding dispatch awaiting a remote worker's completion.
+struct PendingEntry {
+    tx: oneshot::Sender<Result<serde_json::Value, String>>,
+    /// Workflow the run was dispatched to — lets disconnect cleanup find and
+    /// resolve every lease that can now never complete.
+    workflow: String,
+}
+
 /// SRP: manages the lease/complete protocol between the Rust orchestrator and
 /// remote workers (TypeScript, Python, etc.). Workers register on connect,
 /// announce their workflow names, and the hub wires up the queues and
 /// Registry entries automatically — no Rust code changes needed to add new
 /// workflows.
+///
+/// Pending-entry lifecycle: an entry exists from dispatch until the worker's
+/// `complete()` consumes it, the awaiting future is dropped (cancel/timeout —
+/// see `RemoteHub::abandon`), or the workflow loses its last worker
+/// (`unregister_worker` resolves outstanding leases as failed). There is no
+/// path that leaves an entry stranded.
 #[derive(Default)]
 pub struct RemoteHub {
     queues: StdMutex<HashMap<String, mpsc::UnboundedSender<Lease>>>,
     receivers: StdMutex<HashMap<String, Arc<AsyncMutex<mpsc::UnboundedReceiver<Lease>>>>>,
-    pending: StdMutex<HashMap<RunId, oneshot::Sender<Result<serde_json::Value, String>>>>,
+    pending: StdMutex<HashMap<RunId, PendingEntry>>,
     /// worker_id -> set of workflow names it registered
     workers: StdMutex<HashMap<String, HashSet<String>>>,
 }
@@ -34,6 +48,19 @@ pub struct RemoteHub {
 impl RemoteHub {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Removes this run's pending entry without resolving it. Called by the
+    /// awaiting future's drop guard: if the engine cancelled or timed out the
+    /// run, nothing will ever call `complete()` for it — dropping the sender
+    /// wakes the receiver side and keeps the map clean.
+    pub(crate) fn abandon(&self, run_id: RunId) {
+        self.pending.lock().unwrap().remove(&run_id);
+    }
+
+    #[cfg(test)]
+    pub fn pending_count(&self) -> usize {
+        self.pending.lock().unwrap().len()
     }
 
     /// Registers a workflow queue. Called internally when a worker connects.
@@ -60,7 +87,7 @@ impl RemoteHub {
         registry: &Registry,
     ) {
         let mut workers = self.workers.lock().unwrap();
-        let entry = workers.entry(worker_id).or_default();
+        let entry = workers.entry(worker_id.clone()).or_default();
 
         for reg in registrations {
             self.ensure_queue(&reg.name);
@@ -80,10 +107,7 @@ impl RemoteHub {
             }
         }
 
-        tracing::info!(
-            worker_id = %workers.keys().last().unwrap_or(&String::new()),
-            "worker registered"
-        );
+        tracing::info!(worker_id = %worker_id, "worker registered");
     }
 
     /// Returns the workflow names registered by the given worker.
@@ -99,6 +123,9 @@ impl RemoteHub {
 
     /// Called when a worker disconnects (graceful stop or detected failure).
     /// Removes the workflow from the registry only if no other worker covers it.
+    /// When coverage is gone, every outstanding lease for that workflow is
+    /// resolved as failed immediately — otherwise each would hang `Running`
+    /// until its timeout while awaiting a completion that can never arrive.
     pub fn unregister_worker(&self, worker_id: &str, registry: &Registry) {
         let mut workers = self.workers.lock().unwrap();
         let Some(workflows) = workers.remove(worker_id) else {
@@ -112,6 +139,23 @@ impl RemoteHub {
                 registry.unregister_remote(name);
                 self.queues.lock().unwrap().remove(name.as_str());
                 self.receivers.lock().unwrap().remove(name.as_str());
+
+                let orphaned: Vec<RunId> = {
+                    let pending = self.pending.lock().unwrap();
+                    pending
+                        .iter()
+                        .filter(|(_, entry)| entry.workflow == *name)
+                        .map(|(id, _)| *id)
+                        .collect()
+                };
+                for run_id in orphaned {
+                    if let Some(entry) = self.pending.lock().unwrap().remove(&run_id) {
+                        let _ = entry.tx.send(Err(format!(
+                            "workflow '{name}' has no workers remaining; lease aborted"
+                        )));
+                    }
+                }
+
                 tracing::info!(workflow = %name, "workflow unregistered — no workers remaining");
             }
         }
@@ -126,7 +170,8 @@ impl RemoteHub {
         input: serde_json::Value,
         completion: oneshot::Sender<Result<serde_json::Value, String>>,
     ) -> Result<(), WorkflowError> {
-        self.pending.lock().unwrap().insert(run_id, completion);
+        // Validate BEFORE touching `pending` — an early return here must not
+        // strand the completion channel in the map.
         let tx = self
             .queues
             .lock()
@@ -136,8 +181,22 @@ impl RemoteHub {
             .ok_or_else(|| WorkflowError::UnknownWorkflow {
                 name: workflow.to_string(),
             })?;
-        tx.send(Lease { run_id, input })
-            .map_err(|_| WorkflowError::Internal("remote worker channel closed".into()))
+        self.pending.lock().unwrap().insert(
+            run_id,
+            PendingEntry {
+                tx: completion,
+                workflow: workflow.to_string(),
+            },
+        );
+        if tx.send(Lease { run_id, input }).is_err() {
+            // Queue vanished between lookup and send (last worker unregistered
+            // mid-dispatch). Resolve the waiter as failed instead of leaking.
+            if let Some(entry) = self.pending.lock().unwrap().remove(&run_id) {
+                let _ = entry.tx.send(Err("remote worker channel closed".into()));
+            }
+            return Err(WorkflowError::Internal("remote worker channel closed".into()));
+        }
+        Ok(())
     }
 
     /// Long-polls up to `timeout` for the next lease — lets a worker avoid
@@ -169,13 +228,105 @@ impl RemoteHub {
         run_id: RunId,
         result: Result<serde_json::Value, String>,
     ) -> Result<(), WorkflowError> {
-        let tx = self
+        let entry = self
             .pending
             .lock()
             .unwrap()
             .remove(&run_id)
             .ok_or(WorkflowError::NotFound { run_id })?;
-        tx.send(result)
+        entry
+            .tx
+            .send(result)
             .map_err(|_| WorkflowError::Internal("run is no longer awaiting completion".into()))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::Registry;
+
+    fn registration(name: &str) -> WorkflowRegistration {
+        WorkflowRegistration {
+            name: name.to_string(),
+            concurrency_limit: None,
+        }
+    }
+
+    /// Dispatching to an unknown workflow must fail WITHOUT stranding the
+    /// completion channel in `pending`.
+    #[tokio::test]
+    async fn enqueue_unknown_workflow_does_not_leak_pending_entry() {
+        let hub = RemoteHub::new();
+        let (tx, _rx) = oneshot::channel();
+
+        let err = hub
+            .enqueue("ghost", RunId::new(), serde_json::json!({}), tx)
+            .await
+            .expect_err("unknown workflow");
+        assert!(matches!(err, WorkflowError::UnknownWorkflow { .. }));
+
+        assert_eq!(hub.pending_count(), 0, "no stranded pending entries");
+    }
+
+    /// abandon() (the awaiting future's drop guard) removes the entry, after
+    /// which a late complete() reports NotFound instead of resurrecting a
+    /// cancelled run.
+    #[tokio::test]
+    async fn abandon_cleans_pending_and_late_complete_is_not_found() {
+        let registry = Registry::new();
+        let hub = RemoteHub::new();
+        hub.register_worker("w1".into(), vec![registration("wf")], &registry);
+
+        let run_id = RunId::new();
+        let (tx, _rx) = oneshot::channel();
+        hub.enqueue("wf", run_id, serde_json::json!({}), tx)
+            .await
+            .unwrap();
+        assert_eq!(hub.pending_count(), 1);
+
+        // Engine cancelled/timed out the awaiting future:
+        hub.abandon(run_id);
+        assert_eq!(hub.pending_count(), 0);
+
+        // Worker's late completion is a clean NotFound.
+        let err = hub
+            .complete(run_id, Ok(serde_json::json!({})))
+            .expect_err("late complete after abandon");
+        assert!(matches!(err, WorkflowError::NotFound { .. }));
+    }
+
+    /// When the last worker for a workflow leaves, its outstanding lease is
+    /// resolved with an explicit error — the awaiting run fails fast instead
+    /// of hanging until timeout.
+    #[tokio::test]
+    async fn last_worker_disconnect_resolves_outstanding_lease() {
+        let registry = Registry::new();
+        let hub = RemoteHub::new();
+        hub.register_worker("w1".into(), vec![registration("wf")], &registry);
+
+        let run_id = RunId::new();
+        let (tx, rx) = oneshot::channel();
+        hub.enqueue("wf", run_id, serde_json::json!({}), tx)
+            .await
+            .unwrap();
+
+        // Simulate the worker having taken the lease (queue drained), then dying.
+        let lease = hub.poll("wf", Duration::from_secs(1)).await.unwrap().unwrap();
+        assert_eq!(lease.run_id, run_id);
+        assert_eq!(hub.pending_count(), 1);
+
+        hub.unregister_worker("w1", &registry);
+
+        // The awaiting future wakes immediately with the disconnect reason.
+        let outcome = tokio::time::timeout(Duration::from_secs(2), rx)
+            .await
+            .expect("lease must resolve on disconnect, not hang")
+            .expect("sender alive until resolution");
+        assert!(
+            outcome.unwrap_err().contains("no workers remaining"),
+            "disconnect must surface as failure"
+        );
+        assert_eq!(hub.pending_count(), 0, "no stranded pending entries");
     }
 }

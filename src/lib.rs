@@ -7,7 +7,7 @@
 //! ```rust,no_run
 //! use workflow_engine::{
 //!     Workflow, Context, WorkflowError, Registry, Orchestrator,
-//!     MemoryStateStore, MemoryEventBus,
+//!     MemoryStateStore, MemoryEventBus, BroadcastRealtimeBus,
 //! };
 //! use std::sync::Arc;
 //! # use serde::{Serialize, Deserialize};
@@ -33,7 +33,7 @@
 //!             let result = ctx.step("process", || async {
 //!                 Ok(format!("processed {}", input.user_id))
 //!             }).await?;
-//!             
+//!
 //!             Ok(MyOutput { result })
 //!         })
 //!     }
@@ -48,7 +48,13 @@
 //! // Wire up storage and event bus
 //! let store = MemoryStateStore::new();
 //! let bus = MemoryEventBus::new();
-//! let orchestrator = Arc::new(Orchestrator::new(registry, store, bus.clone(), bus));
+//! let orchestrator = Orchestrator::new(
+//!     registry,
+//!     store,
+//!     bus.clone(),
+//!     bus,
+//!     Arc::new(BroadcastRealtimeBus::new()),
+//! );
 //!
 //! // Trigger workflow
 //! let run_id = orchestrator.trigger("my_workflow",
@@ -86,7 +92,12 @@ pub use ports::{
 
 // Re-exports - Adapters layer
 pub use adapters::{BroadcastRealtimeBus, MemoryEventBus, MemoryStateStore, RealClock};
+#[cfg(any(test, feature = "testing"))]
+pub use adapters::TestClock;
 
 // Re-exports - Application layer
+pub use application::orchestrator::FanoutDelivery;
 pub use application::remote::WorkflowRegistration;
 pub use application::{AdminClient, Lease, Orchestrator, Registry, RemoteHub, RemoteWorkflow};
+#[cfg(any(test, feature = "testing"))]
+pub use application::testing::{test_client, TestEngine};

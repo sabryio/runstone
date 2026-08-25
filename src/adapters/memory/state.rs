@@ -108,9 +108,21 @@ impl StateStore for MemoryStateStore {
     }
 
     async fn record_step(&self, record: StepRecord) -> Result<(), WorkflowError> {
-        self.inner
-            .write()
-            .await
+        let mut guard = self.inner.write().await;
+        let run = guard
+            .runs
+            .get_mut(&record.run_id)
+            .ok_or(WorkflowError::NotFound {
+                run_id: record.run_id,
+            })?;
+        if run.status.is_terminal() {
+            return Err(WorkflowError::InvalidTransition {
+                run_id: record.run_id,
+                from: run.status.label().to_string(),
+                to: "step-recorded".to_string(),
+            });
+        }
+        guard
             .steps
             .entry(record.run_id)
             .or_default()
@@ -139,6 +151,19 @@ impl StateStore for MemoryStateStore {
             .runs
             .get_mut(&id)
             .ok_or(WorkflowError::NotFound { run_id: id })?;
+        // Minimal state machine (see StateStore::set_status): a terminal
+        // `Completed`/`Cancelled` result may only be left via an explicit
+        // restart to Running — never silently overwritten or destroyed.
+        if run.status.is_terminal() && status != run.status {
+            let restart = matches!(status, RunStatus::Running);
+            if !restart {
+                return Err(WorkflowError::InvalidTransition {
+                    run_id: id,
+                    from: run.status.label().to_string(),
+                    to: status.label().to_string(),
+                });
+            }
+        }
         run.status = status;
         run.updated_at = Utc::now();
         Ok(())
@@ -155,5 +180,139 @@ impl StateStore for MemoryStateStore {
             .idempotency
             .insert(key.to_string(), run);
         Ok(())
+    }
+
+    async fn put_idempotency_key_if_absent(
+        &self,
+        key: &str,
+        run: RunId,
+    ) -> Result<Option<RunId>, WorkflowError> {
+        let mut guard = self.inner.write().await;
+        match guard.idempotency.entry(key.to_string()) {
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(run);
+                Ok(None)
+            }
+            std::collections::hash_map::Entry::Occupied(o) => Ok(Some(*o.get())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::RunStatus;
+
+    fn snap(id: RunId) -> RunSnapshot {
+        RunSnapshot {
+            id,
+            workflow: "wf".into(),
+            status: RunStatus::Pending,
+            input: serde_json::json!({}),
+            event_id: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    /// Terminal `Completed`/`Cancelled` results may only be left via an
+    /// explicit restart — never silently overwritten or destroyed.
+    #[tokio::test]
+    async fn set_status_enforces_terminal_transitions() {
+        let store = MemoryStateStore::new();
+        let id = RunId::new();
+        store.inner.write().await.runs.insert(id, snap(id));
+
+        // Normal lifecycle writes pass.
+        store.set_status(id, RunStatus::Running).await.unwrap();
+        store
+            .set_status(id, RunStatus::Completed { output: serde_json::json!(7) })
+            .await
+            .unwrap();
+
+        // Cancelling a completed run — the result-destroying write — is rejected.
+        let err = store
+            .set_status(id, RunStatus::Cancelled)
+            .await
+            .expect_err("completed → cancelled must be rejected");
+        assert!(matches!(err, WorkflowError::InvalidTransition { .. }));
+
+        // Failed over a completed run likewise.
+        assert!(store
+            .set_status(id, RunStatus::Failed { error: "x".into() })
+            .await
+            .is_err());
+
+        let run = store.get_run(id).await.unwrap();
+        match run.status {
+            RunStatus::Completed { output } => assert_eq!(output, serde_json::json!(7)),
+            other => panic!("output destroyed by rejected transition: {}", other.label()),
+        }
+
+        // Explicit restart stays possible; from there everything flows again.
+        store.set_status(id, RunStatus::Running).await.unwrap();
+        store
+            .set_status(id, RunStatus::Cancelled)
+            .await
+            .unwrap();
+        assert!(store.set_status(id, RunStatus::Cancelled).await.is_ok());
+        assert!(store.set_status(id, RunStatus::Running).await.is_ok());
+    }
+
+    /// Step checkpoints are only accepted for live runs — no orphan records,
+    /// no writes into terminal runs.
+    #[tokio::test]
+    async fn record_step_rejects_unknown_and_terminal_runs() {
+        let store = MemoryStateStore::new();
+        let ghost = RunId::new();
+
+        let err = store
+            .record_step(StepRecord {
+                run_id: ghost,
+                name: "s".into(),
+                attempt: 1,
+                result: Ok(serde_json::json!(1)),
+                recorded_at: Utc::now(),
+            })
+            .await
+            .expect_err("unknown run must be rejected");
+        assert!(matches!(err, WorkflowError::NotFound { .. }), "{err}");
+
+        let id = RunId::new();
+        store.inner.write().await.runs.insert(id, snap(id));
+        store.set_status(id, RunStatus::Cancelled).await.unwrap();
+
+        let err = store
+            .record_step(StepRecord {
+                run_id: id,
+                name: "s".into(),
+                attempt: 1,
+                result: Ok(serde_json::json!(1)),
+                recorded_at: Utc::now(),
+            })
+            .await
+            .expect_err("terminal run must be rejected");
+        assert!(matches!(err, WorkflowError::InvalidTransition { .. }), "{err}");
+    }
+
+    /// put_if_absent is a true atomic insert-or-get: first caller wins, later
+    /// callers learn the winner instead of racing.
+    #[tokio::test]
+    async fn idempotency_key_cas_semantics() {
+        let store = MemoryStateStore::new();
+        let a = RunId::new();
+        let b = RunId::new();
+
+        assert_eq!(
+            store.put_idempotency_key_if_absent("k", a).await.unwrap(),
+            None,
+            "first caller wins the key"
+        );
+        assert_eq!(
+            store.put_idempotency_key_if_absent("k", b).await.unwrap(),
+            Some(a),
+            "second caller is told the canonical run"
+        );
+        assert_eq!(store.find_by_idempotency_key("k").await.unwrap(), Some(a));
     }
 }

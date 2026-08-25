@@ -36,6 +36,13 @@ pub enum WorkflowError {
     #[error("invalid input for workflow '{workflow}': {reason}")]
     InvalidInput { workflow: String, reason: String },
 
+    #[error("run {run_id}: illegal status transition from {from} to {to}")]
+    InvalidTransition {
+        run_id: RunId,
+        from: String,
+        to: String,
+    },
+
     #[error("internal engine error: {0}")]
     Internal(String),
 }

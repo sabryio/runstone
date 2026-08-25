@@ -27,4 +27,15 @@ pub struct PublishRequest {
 #[derive(Serialize)]
 pub struct PublishResponse {
     pub event_id: RunId,
+    /// Workflows successfully triggered by this event.
+    pub triggered: Vec<String>,
+    /// Subscribed workflows that could not be triggered, with the reason —
+    /// lets clients tell "delivered to all" from "delivered to no one".
+    pub failed: Vec<FailedDelivery>,
+}
+
+#[derive(Serialize)]
+pub struct FailedDelivery {
+    pub workflow: String,
+    pub error: String,
 }
