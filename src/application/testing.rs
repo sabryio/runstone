@@ -53,8 +53,9 @@ impl TestEngine {
         result: Result<T, String>,
     ) -> Result<(), WorkflowError> {
         let result = match result {
-            Ok(v) => Ok(serde_json::to_value(v)
-                .map_err(|e| WorkflowError::Internal(e.to_string()))?),
+            Ok(v) => {
+                Ok(serde_json::to_value(v).map_err(|e| WorkflowError::Internal(e.to_string()))?)
+            }
             Err(e) => Err(e),
         };
         self.store

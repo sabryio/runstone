@@ -840,12 +840,17 @@ mod test {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-
     /// Global gate registry: workflows park on a `watch` channel keyed by
     /// workflow name; tests release them with [`open_gate`]. A watch channel
     /// (unlike `Notify::notify_waiters`) remembers the release, so opening a
     /// gate before the workflow parks cannot lose the wakeup.
-    type GateMap = HashMap<String, (tokio::sync::watch::Sender<bool>, tokio::sync::watch::Receiver<bool>)>;
+    type GateMap = HashMap<
+        String,
+        (
+            tokio::sync::watch::Sender<bool>,
+            tokio::sync::watch::Receiver<bool>,
+        ),
+    >;
 
     fn gates() -> &'static Mutex<GateMap> {
         static GATES: std::sync::OnceLock<Mutex<GateMap>> = std::sync::OnceLock::new();
@@ -929,7 +934,7 @@ mod test {
         };
     }
 
-gated_workflow!(GateWf, "gate_wf", None);
+    gated_workflow!(GateWf, "gate_wf", None);
     gated_workflow!(GateWfRetry, "gate_wf_retry", None);
     gated_workflow!(GateWfLimit1, "gate_l1", Some(1));
     gated_workflow!(GateWfLimit2, "gate_l2", Some(2));
@@ -1381,7 +1386,10 @@ gated_workflow!(GateWf, "gate_wf", None);
         let (orch, _te) = test_client(registry);
 
         let run_id = orch
-            .trigger("gate_wf_retry", serde_json::json!({"gate": true, "fail": false}))
+            .trigger(
+                "gate_wf_retry",
+                serde_json::json!({"gate": true, "fail": false}),
+            )
             .await
             .unwrap();
         wait_status(&orch, run_id, "running").await;

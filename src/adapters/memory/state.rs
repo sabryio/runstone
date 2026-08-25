@@ -122,11 +122,7 @@ impl StateStore for MemoryStateStore {
                 to: "step-recorded".to_string(),
             });
         }
-        guard
-            .steps
-            .entry(record.run_id)
-            .or_default()
-            .push(record);
+        guard.steps.entry(record.run_id).or_default().push(record);
         Ok(())
     }
 
@@ -226,7 +222,12 @@ mod test {
         // Normal lifecycle writes pass.
         store.set_status(id, RunStatus::Running).await.unwrap();
         store
-            .set_status(id, RunStatus::Completed { output: serde_json::json!(7) })
+            .set_status(
+                id,
+                RunStatus::Completed {
+                    output: serde_json::json!(7),
+                },
+            )
             .await
             .unwrap();
 
@@ -251,10 +252,7 @@ mod test {
 
         // Explicit restart stays possible; from there everything flows again.
         store.set_status(id, RunStatus::Running).await.unwrap();
-        store
-            .set_status(id, RunStatus::Cancelled)
-            .await
-            .unwrap();
+        store.set_status(id, RunStatus::Cancelled).await.unwrap();
         assert!(store.set_status(id, RunStatus::Cancelled).await.is_ok());
         assert!(store.set_status(id, RunStatus::Running).await.is_ok());
     }
@@ -292,7 +290,10 @@ mod test {
             })
             .await
             .expect_err("terminal run must be rejected");
-        assert!(matches!(err, WorkflowError::InvalidTransition { .. }), "{err}");
+        assert!(
+            matches!(err, WorkflowError::InvalidTransition { .. }),
+            "{err}"
+        );
     }
 
     /// put_if_absent is a true atomic insert-or-get: first caller wins, later

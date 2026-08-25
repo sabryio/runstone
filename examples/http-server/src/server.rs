@@ -17,18 +17,30 @@ pub fn router(state: AppState) -> Router {
         .route("/runs/:id/retry", post(handlers::retry))
         .route("/health", get(handlers::health))
         .route("/metrics", get(handlers::metrics))
-        .route("/channels/:channel/subscribe", get(handlers::subscribe_channel))
+        .route(
+            "/channels/:channel/subscribe",
+            get(handlers::subscribe_channel),
+        )
         .route("/internal/lease/:workflow", get(handlers::lease))
         .route("/internal/complete/:run_id", post(handlers::complete))
         .route("/internal/events/*event_name", get(handlers::wait_event))
-        .route("/internal/realtime/publish", post(handlers::realtime_publish))
+        .route(
+            "/internal/realtime/publish",
+            post(handlers::realtime_publish),
+        )
         .route("/internal/workers", post(handlers::register_worker))
         .route("/internal/fetch/:run_id", post(handlers::execute_fetch))
-        .route("/internal/workers/:worker_id", delete(handlers::unregister_worker))
+        .route(
+            "/internal/workers/:worker_id",
+            delete(handlers::unregister_worker),
+        )
         .route("/admin/pause/:workflow", post(handlers::pause_workflow))
         .route("/admin/resume/:workflow", post(handlers::resume_workflow))
         .route("/admin/drain", post(handlers::drain))
         .route("/admin/dead-letters/:workflow", get(handlers::dead_letters))
-        .route("/admin/dead-letters/:id/requeue", post(handlers::requeue_dead_letter))
+        .route(
+            "/admin/dead-letters/:id/requeue",
+            post(handlers::requeue_dead_letter),
+        )
         .with_state(state)
 }

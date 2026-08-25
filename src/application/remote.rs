@@ -194,7 +194,9 @@ impl RemoteHub {
             if let Some(entry) = self.pending.lock().unwrap().remove(&run_id) {
                 let _ = entry.tx.send(Err("remote worker channel closed".into()));
             }
-            return Err(WorkflowError::Internal("remote worker channel closed".into()));
+            return Err(WorkflowError::Internal(
+                "remote worker channel closed".into(),
+            ));
         }
         Ok(())
     }
@@ -312,7 +314,11 @@ mod test {
             .unwrap();
 
         // Simulate the worker having taken the lease (queue drained), then dying.
-        let lease = hub.poll("wf", Duration::from_secs(1)).await.unwrap().unwrap();
+        let lease = hub
+            .poll("wf", Duration::from_secs(1))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(lease.run_id, run_id);
         assert_eq!(hub.pending_count(), 1);
 

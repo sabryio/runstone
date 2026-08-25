@@ -41,9 +41,8 @@ pub async fn publish(
         .publish_correlated(&event, req.correlation_id.as_deref(), req.payload)
         .await
         .map_err(ApiWrap)?;
-    let split: (Vec<&FanoutDelivery>, Vec<&FanoutDelivery>) = deliveries
-        .iter()
-        .partition(|d| d.result.is_ok());
+    let split: (Vec<&FanoutDelivery>, Vec<&FanoutDelivery>) =
+        deliveries.iter().partition(|d| d.result.is_ok());
     Ok(Json(PublishResponse {
         event_id,
         triggered: split.0.iter().map(|d| d.workflow.clone()).collect(),

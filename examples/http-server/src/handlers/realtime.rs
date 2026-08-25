@@ -30,7 +30,11 @@ pub async fn subscribe_channel(
     let filter = params
         .run_id
         .as_deref()
-        .map(|id| parse_run_id(id).map(|run_id| ChannelFilter { run_id: Some(run_id) }))
+        .map(|id| {
+            parse_run_id(id).map(|run_id| ChannelFilter {
+                run_id: Some(run_id),
+            })
+        })
         .transpose()?;
 
     let stream = realtime_bus

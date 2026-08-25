@@ -91,13 +91,13 @@ pub use ports::{
 };
 
 // Re-exports - Adapters layer
-pub use adapters::{BroadcastRealtimeBus, MemoryEventBus, MemoryStateStore, RealClock};
 #[cfg(any(test, feature = "testing"))]
 pub use adapters::TestClock;
+pub use adapters::{BroadcastRealtimeBus, MemoryEventBus, MemoryStateStore, RealClock};
 
 // Re-exports - Application layer
 pub use application::orchestrator::FanoutDelivery;
 pub use application::remote::WorkflowRegistration;
-pub use application::{AdminClient, Lease, Orchestrator, Registry, RemoteHub, RemoteWorkflow};
 #[cfg(any(test, feature = "testing"))]
 pub use application::testing::{test_client, TestEngine};
+pub use application::{AdminClient, Lease, Orchestrator, Registry, RemoteHub, RemoteWorkflow};

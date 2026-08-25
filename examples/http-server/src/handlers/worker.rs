@@ -8,7 +8,9 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use std::sync::Arc;
 use std::time::Duration;
-use workflow_engine::{FetchRequest, FetchResponse, Registry, RemoteHub, WorkflowError, WorkflowRegistration};
+use workflow_engine::{
+    FetchRequest, FetchResponse, Registry, RemoteHub, WorkflowError, WorkflowRegistration,
+};
 
 pub async fn register_worker(
     State(hub): State<Arc<RemoteHub>>,
