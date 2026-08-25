@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["examples/http-server"]
+members = ["examples/http-server", "examples/embedded"]
 
 [package]
 name = "workflow-engine"

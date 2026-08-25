@@ -34,9 +34,12 @@ worker) available today.
   results to the server; worker restarts resume from the last checkpointed step.
 - **`ctx.waitForEvent`** — mid-workflow event suspension with correlation ID
   scoping; publish with `correlation_id` to route events to the right waiter.
-- **In-process test harness** — `orchestrator::test::test_client` gives you a full
-  `Orchestrator` backed by a virtual clock (`advance_time` fast-forwards
-  `ctx.sleep` instantly) plus `assert_step_ran` / `mock_step`.
+- **In-process test harness** — enable the `testing` cargo feature and
+  `workflow_engine::test_client` gives you a full `Orchestrator` backed by a
+  virtual clock (`advance_time` fast-forwards `ctx.sleep` instantly) plus
+  `assert_step_ran` / `mock_step`.
+- **Embedded Rust examples** — `examples/embedded` mirrors every TypeScript
+  SDK example as a native binary driving the engine directly, no HTTP.
 
 ## Tech Stack
 
@@ -51,7 +54,7 @@ Single `workflow-engine` crate containing:
 - **Built-in adapters** - `MemoryStateStore`, `MemoryEventBus` (in-memory durability)
 - **Test utilities** - `TestClock`, `TestEngine` with `advance_time`, `assert_step_ran`, `mock_step`
 
-Key dependencies: `tokio` 1 (full), `serde`/`serde_json`, `thiserror`, `chrono`, `uuid` 1.10 (pinned), `futures`, `async-trait`, `tokio-stream`
+Key dependencies: `tokio` 1 (full), `serde`/`serde_json`, `thiserror` 2, `chrono`, `uuid` 1.25, `futures`, `async-trait`, `tokio-stream`
 
 **HTTP Example** (`examples/http-server`):
 - Axum 0.7 server exposing the engine over HTTP using Clean Architecture
@@ -73,6 +76,17 @@ runtime dependency beyond `zod` — `fetch` and `AbortController` used directly.
 - Rust 1.75+ (edition 2021)
 - Bun (or Node.js) for the TypeScript SDK
 
+### Run an embedded Rust demo (fastest path — no HTTP, no worker)
+
+```bash
+cargo run -p embedded-examples --bin basic-invoice
+```
+
+`examples/embedded/` contains a native Rust equivalent of every TypeScript
+example below (flight booking, parallel steps, event fan-out, failure
+handlers, scheduling, realtime progress, drip campaigns, …) driving the
+engine directly in-process. See `examples/embedded/README.md`.
+
 ### Run the HTTP example
 
 ```bash
@@ -86,11 +100,12 @@ curl http://localhost:8080/health
 # {"status":"ok","workflows":[]}   ← empty until a worker connects
 
 # In another terminal, start a worker:
-bun sdks/typescript/examples/worker-demo.ts
+cd sdks/typescript && bun install && bun run build
+bun examples/full-demo/index.ts
 
 # Now health shows registered workflows:
 curl http://localhost:8080/health
-# {"status":"ok","workflows":["send_invoice","process_refund"]}
+# {"status":"ok","workflows":["book_flight","send_invoice","process_refund"]}
 ```
 
 ### Build the TypeScript SDK
@@ -140,14 +155,23 @@ workflow-engine/
 │       ├── remote.rs             # RemoteHub for worker coordination
 │       └── remote_workflow.rs    # RemoteWorkflow implementation
 ├── examples/
-│   └── http-server/              # HTTP API example (optional) — Clean Architecture
-│       ├── src/
-│       │   ├── bootstrap/        # Configuration & logging initialization
-│       │   ├── composition/      # Dependency wiring
-│       │   ├── dto/              # Data Transfer Objects (HTTP contracts)
-│       │   ├── handlers/         # HTTP request handlers (transport layer)
-│       │   ├── server.rs         # Router assembly
-│       │   └── main.rs           # Entry point
+│   ├── http-server/              # HTTP API example (optional) — Clean Architecture
+│   │   ├── src/
+│   │   │   ├── bootstrap/        # Configuration & logging initialization
+│   │   │   ├── composition/      # Dependency wiring
+│   │   │   ├── dto/              # Data Transfer Objects (HTTP contracts)
+│   │   │   ├── handlers/         # HTTP request handlers (transport layer)
+│   │   │   ├── server.rs         # Router assembly
+│   │   │   └── main.rs           # Entry point
+│   └── embedded/                 # In-process Rust demos — one binary per TS example
+│       ├── README.md             # Run commands + TS↔Rust API mapping
+│       ├── src/lib.rs            # Shared workflows library + util helpers
+│       ├── src/workflows/        # invoice, flight, trip, summarize, datadog,
+│       │                         # reminder, task, csv, drip, eval, files
+│       └── src/bin/              # basic-invoice, flight-booking, parallel-booking,
+│                                 # event-driven, failure-handler, scheduled-reminder,
+│                                 # realtime-progress, csv-import, drip-campaign,
+│                                 # ai-eval, step-fetch, full-demo
 ├── migrations/                   # Reserved for Postgres adapter (empty)
 └── sdks/typescript/
     ├── src/
@@ -156,9 +180,10 @@ workflow-engine/
     │   ├── worker.ts             # createWorker (register, lease, checkpoint, complete)
     │   ├── wire.ts               # JSON types matching Rust API
     │   └── errors.ts             # WorkflowClientError, NonRetryableError
-    └── examples/
-        ├── trigger.ts            # Client-only usage
-        └── worker-demo.ts        # Full worker with checkpointing
+    └── examples/                 # basic-invoice, flight-booking, parallel-booking,
+                                  # event-driven, failure-handler, scheduled-reminder,
+                                  # realtime-progress, csv-import, drip-campaign,
+                                  # ai-eval, step-fetch, full-demo (+ README.md)
 ```
 
 ## How It Works
@@ -249,8 +274,10 @@ let run_id = orchestrator
 
 ### Testing a workflow (with virtual time)
 
+Enable the `testing` feature, then:
+
 ```rust
-use workflow_engine::application::orchestrator::test::test_client;
+use workflow_engine::test_client;
 
 #[tokio::test]
 async fn order_is_fulfilled() {
@@ -345,23 +372,31 @@ const run = await client.trigger(sendInvoice, { customer: "Acme Pharmacy", amoun
 const result = await run.wait({ timeoutMs: 5_000 });
 ```
 
-Run the full example:
+Run the full examples (worker and engine must be running — see Quick Start):
 
 ```bash
 cd sdks/typescript
-bun examples/worker-demo.ts   # worker + client in one process
-bun examples/trigger.ts       # client-only (requires worker already running)
+bun install && bun run build
+bun examples/basic-invoice/index.ts     # two checkpointed workflows + history
+bun examples/flight-booking/index.ts    # Inngest-style 4-step booking
+# …12 example folders total; see examples/README.md for the full list
+```
+
+Every one of these has an embedded Rust twin that needs no server at all:
+
+```bash
+cargo run -p embedded-examples --bin flight-booking
 ```
 
 ## API Endpoints
 
-All routes are defined in `examples/http-server/src/routes.rs`:
+All routes are assembled in `examples/http-server/src/server.rs`:
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/trigger/:workflow` | Trigger a run (`idempotency_key` optional in body) |
-| POST | `/schedule/:workflow` | Trigger at a future `at` timestamp |
-| POST | `/publish/:event` | Publish an event (`correlation_id` optional, fans out to subscribed workflows) |
+| POST | `/trigger/:workflow` | Trigger a run (`idempotency_key` optional in body; concurrent same-key calls share one canonical run) |
+| POST | `/schedule/:workflow` | Trigger at a future `at` timestamp (pause/drain enforced at fire time) |
+| POST | `/publish/:event` | Publish an event (`correlation_id` optional); response reports per-subscriber `triggered[]` / `failed[]` deliveries |
 | GET | `/runs` | List runs (`?workflow=&limit=`) |
 | GET | `/runs/:id` | Run status + output/error |
 | GET | `/runs/:id/history` | Step-by-step execution trace |
@@ -382,12 +417,22 @@ All routes are defined in `examples/http-server/src/routes.rs`:
 
 ```bash
 cargo test --lib          # Run library tests with TestClock
-cargo test --workspace    # Run all tests including http-server example
+cargo test --workspace    # Run all tests including http-server + embedded examples
 ```
 
 Tests use `TestClock` for instant virtual time progression. A simulated 3600-second
 `ctx.sleep` completes in milliseconds, and `mock_step` allows pre-seeding step
 results for testing retry/failure scenarios.
+
+Downstream crates get the same harness by enabling the `testing` cargo feature:
+
+```toml
+[dev-dependencies]
+workflow-engine = { path = "..", features = ["testing"] }
+```
+
+This exposes `workflow_engine::{test_client, TestEngine, TestClock}` for your own
+workflow tests.
 
 ## Current Limitations
 
@@ -395,11 +440,24 @@ results for testing retry/failure scenarios.
   restarting the process loses all run state. `migrations/` is reserved for
   a future Postgres adapter but is currently empty. For production persistence,
   implement the `StateStore` trait with your own database adapter.
+- **Remote worker crash detection**: there is no heartbeat or lease TTL yet.
+  If a worker dies holding a lease, the run fails when its per-attempt timeout
+  elapses — or immediately if the worker disconnects gracefully and it was the
+  last one covering that workflow (outstanding leases are then resolved as
+  failed rather than hanging).
+- **Terminal runs are immutable**: `Completed`/`Cancelled` results can only be
+  left via an explicit restart (`retry`); overwriting them returns
+  `409 invalid_transition`. Cancelling an already-completed run is rejected.
+- **`retry()` requires a terminal status** — retrying a live (`Running`/
+  `Pending`) run is refused instead of double-executing it.
 - **`ctx.sleep()` persistence**: TS worker sleep is in-process only. A worker
   restart mid-sleep re-executes from the start of the sleep rather than resuming.
 - **`ctx.waitForEvent` ordering**: events must be published **after** `waitForEvent`
   is called — past events are not replayed. Design workflows to set up the wait
   before triggering the action that produces the event.
+- **Slow event consumers**: the in-memory event bus surfaces delivery gaps as
+  errors (`wait_for_event` fails) instead of silently skipping missed events;
+  capacity is fixed at 256 events per name.
 - **`ctx.parallel`'s `FailFast`** cancels pending Rust futures correctly, but
   a `RemoteWorkflow` run cancelled mid-flight does not currently signal the
   TS worker executing it to stop.
