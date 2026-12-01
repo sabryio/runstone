@@ -21,6 +21,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Runstone contributors"]
 rust-version = "1.89"
+repository = "https://github.com/sabryio/runstone"
 
 [workspace.dependencies]
 # Internal crates: path for local builds, version so a published crate can
