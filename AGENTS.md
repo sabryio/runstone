@@ -235,6 +235,10 @@ test_engine.mock_step(run_id, "step-name", value).await;
 - **Linting**: `cargo clippy --workspace`
 - **Error handling**: Use `thiserror` for domain errors, `WorkflowError` for workflow failures
 - **Async**: `tokio` with `async-trait` for trait methods returning futures
+- **Locking**: `parking_lot` (`Mutex`/`RwLock`) for synchronous critical
+  sections — no poisoning, so no `.unwrap()` on every lock. Anything held
+  across an `.await` must use `tokio::sync` instead; parking_lot guards are
+  not `Send`, so the compiler enforces it.
 - **Serialization**: `serde` with `derive` feature
 - **Dependencies**: Declared once in `[workspace.dependencies]`; member crates
   inherit with `foo.workspace = true`. Pinned to current stable releases
@@ -539,6 +543,7 @@ current stable release of each crate:
 - `async-stream = "0.3.6"`
 - `tokio-stream = "0.1.19"` (sync)
 - `dashmap = "6.2.1"`
+- `parking_lot = "0.13.0"` (sync locks; async locks that cross `.await` use `tokio::sync`)
 - `tracing = "0.1.44"`
 - `tracing-subscriber = "0.3.23"` (env-filter)
 - `reqwest = "0.13.5"` (json; used by the adapter's fetch handler)

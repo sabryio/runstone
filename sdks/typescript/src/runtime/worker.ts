@@ -50,6 +50,16 @@ export function createWorker(opts: WorkerOptions): Worker {
   const controllers = new Set<AbortController>();
   let loops: Promise<void>[] = [];
 
+  /**
+   * Single exit for background failures. Without it a worker error either
+   * vanished (no `onError` configured) or was reported twice; callers see one
+   * event per failure, and the default at least reaches the console.
+   */
+  function reportError(err: unknown): void {
+    if (opts.onError) opts.onError(err);
+    else console.error("[worker]", err);
+  }
+
   async function register(): Promise<void> {
     const executableWorkflows = opts.workflows.filter((w) => w.handler != null);
     if (executableWorkflows.length === 0) {
@@ -85,9 +95,18 @@ export function createWorker(opts: WorkerOptions): Worker {
 
   async function unregister(): Promise<void> {
     try {
-      await fetch(`${baseUrl}${API.INTERNAL_WORKER(workerId)}`, { method: "DELETE" });
-    } catch {
-      // Best-effort
+      const res = await fetch(`${baseUrl}${API.INTERNAL_WORKER(workerId)}`, {
+        method: "DELETE",
+      });
+      // A rejected DELETE leaves this worker registered on the engine — a
+      // ghost workflow that keeps stealing leases. Surface it, don't drop it.
+      if (!res.ok) {
+        reportError(
+          new Error(`worker unregister failed: ${res.status} ${await res.text()}`),
+        );
+      }
+    } catch (err) {
+      reportError(err);
     }
   }
 
@@ -131,13 +150,26 @@ export function createWorker(opts: WorkerOptions): Worker {
         );
       }
     } catch (err) {
-      await fetch(`${baseUrl}${API.INTERNAL_COMPLETE(runId)}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          err: { error: err instanceof Error ? err.message : String(err) },
-        }),
-      });
+      // Report the failure to the engine — and if even *that* fails, say so
+      // rather than leaving a run stuck in Running with no trace anywhere.
+      try {
+        const failed = await fetch(`${baseUrl}${API.INTERNAL_COMPLETE(runId)}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            err: { error: err instanceof Error ? err.message : String(err) },
+          }),
+        });
+        if (!failed.ok) {
+          reportError(
+            new Error(
+              `reporting failure for run ${runId} failed: ${failed.status} ${await failed.text()}`,
+            ),
+          );
+        }
+      } catch (reportErr) {
+        reportError(reportErr);
+      }
     }
     return true;
   }
@@ -148,7 +180,7 @@ export function createWorker(opts: WorkerOptions): Worker {
         await pollOnce(def);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
-        opts.onError?.(err);
+        reportError(err);
         await new Promise((r) => setTimeout(r, 1000));
       }
     }
@@ -191,6 +223,8 @@ export function createWorker(opts: WorkerOptions): Worker {
       loops = [];
       // Wait for a registration that is still in flight: sending DELETE first
       // would let the late POST leave a ghost worker registered on the server.
+      // `start()` already surfaced this rejection to its caller, so only the
+      // settlement matters here.
       await registration?.catch(() => {});
       await unregister();
       state = "stopped";

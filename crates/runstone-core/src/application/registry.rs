@@ -1,6 +1,7 @@
 use crate::{ErasedWorkflow, WorkflowConfig};
+use parking_lot::RwLock;
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 /// A subscription maps an event's JSON payload to a target workflow's input.
 #[derive(Clone)]
@@ -25,10 +26,7 @@ impl Registry {
 
     pub fn register<W: ErasedWorkflow + 'static>(&mut self, workflow: W) -> &mut Self {
         let name = workflow.name().to_string();
-        self.workflows
-            .write()
-            .unwrap()
-            .insert(name, Arc::new(workflow));
+        self.workflows.write().insert(name, Arc::new(workflow));
         self
     }
 
@@ -37,12 +35,12 @@ impl Registry {
     /// announces its workflow capabilities — no Rust code changes needed
     /// to add new workflows.
     pub fn register_remote(&self, name: String, workflow: Arc<dyn ErasedWorkflow>) {
-        self.workflows.write().unwrap().insert(name, workflow);
+        self.workflows.write().insert(name, workflow);
     }
 
     /// Removes a remote workflow registration — called when a worker disconnects.
     pub fn unregister_remote(&self, name: &str) {
-        self.workflows.write().unwrap().remove(name);
+        self.workflows.write().remove(name);
     }
 
     /// Registers `workflow` to run whenever `event` is published, applying
@@ -55,7 +53,6 @@ impl Registry {
     ) -> &mut Self {
         self.subscriptions
             .write()
-            .unwrap()
             .entry(event.to_string())
             .or_default()
             .push(Subscription {
@@ -70,7 +67,7 @@ impl Registry {
     /// Idempotent: if the subscription already exists it is not duplicated.
     /// Called when a TypeScript worker registers and declares its event bindings.
     pub fn subscribe_remote(&self, event: &str, workflow: &str) {
-        let mut subs = self.subscriptions.write().unwrap();
+        let mut subs = self.subscriptions.write();
         let entries = subs.entry(event.to_string()).or_default();
         // Idempotent: skip if this workflow is already subscribed to this event.
         if entries.iter().any(|s| s.workflow == workflow) {
@@ -85,7 +82,7 @@ impl Registry {
     /// Removes all dynamic subscriptions that target `workflow`.
     /// Called when the last worker covering that workflow disconnects.
     pub fn unsubscribe_remote(&self, workflow: &str) {
-        let mut subs = self.subscriptions.write().unwrap();
+        let mut subs = self.subscriptions.write();
         for entries in subs.values_mut() {
             entries.retain(|s| s.workflow != workflow);
         }
@@ -94,21 +91,20 @@ impl Registry {
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn ErasedWorkflow>> {
-        self.workflows.read().unwrap().get(name).cloned()
+        self.workflows.read().get(name).cloned()
     }
 
     pub fn config_for(&self, name: &str) -> Option<WorkflowConfig> {
-        self.workflows.read().unwrap().get(name).map(|w| w.config())
+        self.workflows.read().get(name).map(|w| w.config())
     }
 
     pub fn names(&self) -> Vec<String> {
-        self.workflows.read().unwrap().keys().cloned().collect()
+        self.workflows.read().keys().cloned().collect()
     }
 
     pub fn subscribers_for(&self, event: &str) -> Vec<Subscription> {
         self.subscriptions
             .read()
-            .unwrap()
             .get(event)
             .cloned()
             .unwrap_or_default()

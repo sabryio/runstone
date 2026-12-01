@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// The legal transitions between these variants live in
 /// [`RunStatus::can_transition_to`] and are enforced by every `StateStore`
-/// adapter — see `STATE_MACHINES.md#run-lifecycle`.
+/// adapter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RunStatus {
@@ -172,9 +172,9 @@ pub struct RunFilter {
     pub since: Option<DateTime<Utc>>,
     pub event_id: Option<RunId>,
     pub limit: Option<u32>,
-    /// Reserved for cursor pagination; adapters currently return
-    /// `next_cursor: None`. Documented in `STATE_MACHINES.md` rather than
-    /// silently ignored.
+    /// Reserved for cursor pagination. Adapters currently return
+    /// `next_cursor: None`; the field is accepted now so the contract can be
+    /// implemented later without a breaking change.
     pub cursor: Option<String>,
 }
 

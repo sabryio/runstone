@@ -3,6 +3,8 @@ use async_trait::async_trait;
 use std::time::Duration;
 
 #[cfg(any(test, feature = "testing"))]
+use parking_lot::Mutex;
+#[cfg(any(test, feature = "testing"))]
 use std::sync::Arc;
 
 pub struct RealClock;
@@ -25,7 +27,7 @@ impl Clock for RealClock {
 #[cfg(any(test, feature = "testing"))]
 pub struct TestClock {
     elapsed: tokio::sync::watch::Sender<Duration>,
-    total: std::sync::Mutex<Duration>,
+    total: Mutex<Duration>,
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -34,16 +36,19 @@ impl TestClock {
         let (tx, _rx) = tokio::sync::watch::channel(Duration::ZERO);
         Arc::new(Self {
             elapsed: tx,
-            total: std::sync::Mutex::new(Duration::ZERO),
+            total: Mutex::new(Duration::ZERO),
         })
     }
 
     /// Fast-forwards virtual time, waking any `Context::sleep()` calls whose
     /// target has now been reached.
     pub fn advance_time(&self, by: Duration) {
-        let mut total = self.total.lock().unwrap();
-        *total += by;
-        let _ = self.elapsed.send(*total);
+        let total = {
+            let mut total = self.total.lock();
+            *total += by;
+            *total
+        };
+        let _ = self.elapsed.send(total);
     }
 }
 
@@ -51,7 +56,9 @@ impl TestClock {
 #[async_trait]
 impl Clock for TestClock {
     async fn sleep(&self, duration: Duration) {
-        let target = *self.total.lock().unwrap() + duration;
+        // Release the guard before awaiting: parking_lot guards are not `Send`.
+        let now = *self.total.lock();
+        let target = now + duration;
         let mut rx = self.elapsed.subscribe();
         while *rx.borrow() < target {
             if rx.changed().await.is_err() {

@@ -34,3 +34,4 @@ tracing.workspace = true
 tokio-stream.workspace = true
 async-stream.workspace = true
 dashmap.workspace = true
+parking_lot.workspace = true

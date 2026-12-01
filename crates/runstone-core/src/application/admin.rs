@@ -15,15 +15,11 @@ impl AdminClient {
     }
 
     pub fn pause_workflow(&self, name: &str) {
-        self.orchestrator
-            .paused
-            .lock()
-            .unwrap()
-            .insert(name.to_string());
+        self.orchestrator.paused.lock().insert(name.to_string());
     }
 
     pub fn resume_workflow(&self, name: &str) {
-        self.orchestrator.paused.lock().unwrap().remove(name);
+        self.orchestrator.paused.lock().remove(name);
     }
 
     /// Stops accepting new triggers immediately, then waits (up to `timeout`)
@@ -34,7 +30,10 @@ impl AdminClient {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            if self.orchestrator.running.lock().unwrap().is_empty() {
+            // Guard is released at the end of this statement — never across
+            // the `.await` below (parking_lot guards are not `Send`).
+            let idle = self.orchestrator.running.lock().is_empty();
+            if idle {
                 return Ok(());
             }
             if tokio::time::Instant::now() >= deadline {

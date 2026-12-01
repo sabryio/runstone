@@ -32,8 +32,8 @@ even `tokio`.
 | `adapters::memory` | `MemoryStateStore`, `MemoryEventBus`, `BroadcastRealtimeBus`, `RealClock`, `TestClock` |
 | `application` | `Orchestrator`, `Registry`, `AdminClient`, `RemoteHub`, `RemoteWorkflow` |
 
-The run lifecycle is a state machine with an allowed-transition table; see
-`STATE_MACHINES.md` at the repository root for the full inventory.
+The run lifecycle is a state machine with an allowed-transition table
+enforced by every `StateStore` adapter (`RunStatus::can_transition_to`).
 
 ## Features
 

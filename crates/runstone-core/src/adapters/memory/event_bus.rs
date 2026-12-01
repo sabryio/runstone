@@ -49,6 +49,8 @@ impl EventPublisher for MemoryEventBus {
         payload: serde_json::Value,
     ) -> Result<(), WorkflowError> {
         let tx = self.sender_for(name);
+        // `send` fails only when no subscriber is listening; publishing to an
+        // event nobody waits on is a normal no-op, not an error.
         let _ = tx.send((correlation_id.map(|s| s.to_string()), payload));
         Ok(())
     }

@@ -7,8 +7,9 @@ pub struct WorkflowRegistration {
     pub name: String,
     pub concurrency_limit: Option<u32>,
 }
+use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 
@@ -38,16 +39,16 @@ struct PendingEntry {
 /// path that leaves an entry stranded.
 #[derive(Default)]
 pub struct RemoteHub {
-    queues: StdMutex<HashMap<String, mpsc::UnboundedSender<Lease>>>,
-    receivers: StdMutex<HashMap<String, Arc<AsyncMutex<mpsc::UnboundedReceiver<Lease>>>>>,
-    pending: StdMutex<HashMap<RunId, PendingEntry>>,
+    queues: Mutex<HashMap<String, mpsc::UnboundedSender<Lease>>>,
+    receivers: Mutex<HashMap<String, Arc<AsyncMutex<mpsc::UnboundedReceiver<Lease>>>>>,
+    pending: Mutex<HashMap<RunId, PendingEntry>>,
     /// worker_id -> set of workflow names it registered
-    workers: StdMutex<HashMap<String, HashSet<String>>>,
+    workers: Mutex<HashMap<String, HashSet<String>>>,
     /// Names this hub actually installed in the Registry. Disconnect cleanup
     /// must only remove what it owns — a remote worker that announces a name
     /// already registered natively must not unregister that native workflow
     /// when it leaves.
-    owned: StdMutex<HashSet<String>>,
+    owned: Mutex<HashSet<String>>,
 }
 
 impl RemoteHub {
@@ -60,17 +61,17 @@ impl RemoteHub {
     /// run, nothing will ever call `complete()` for it — dropping the sender
     /// wakes the receiver side and keeps the map clean.
     pub(crate) fn abandon(&self, run_id: RunId) {
-        self.pending.lock().unwrap().remove(&run_id);
+        self.pending.lock().remove(&run_id);
     }
 
     #[cfg(test)]
     pub fn pending_count(&self) -> usize {
-        self.pending.lock().unwrap().len()
+        self.pending.lock().len()
     }
 
     /// Registers a workflow queue. Called internally when a worker connects.
     fn ensure_queue(&self, workflow: &str) {
-        let mut queues = self.queues.lock().unwrap();
+        let mut queues = self.queues.lock();
         if queues.contains_key(workflow) {
             return;
         }
@@ -78,7 +79,6 @@ impl RemoteHub {
         queues.insert(workflow.to_string(), tx);
         self.receivers
             .lock()
-            .unwrap()
             .insert(workflow.to_string(), Arc::new(AsyncMutex::new(rx)));
     }
 
@@ -91,7 +91,7 @@ impl RemoteHub {
         registrations: Vec<WorkflowRegistration>,
         registry: &Registry,
     ) {
-        let mut workers = self.workers.lock().unwrap();
+        let mut workers = self.workers.lock();
         // Names already covered by a remote worker (this hub's `workers` map
         // only ever holds remote registrations), snapshotted before the
         // mutable borrow below so "native workflow with the same name" is
@@ -115,7 +115,7 @@ impl RemoteHub {
                 let rw = RemoteWorkflow::new_dynamic(reg.name.clone(), Arc::clone(self))
                     .with_config(config);
                 registry.register_remote(reg.name.clone(), Arc::new(rw));
-                self.owned.lock().unwrap().insert(reg.name.clone());
+                self.owned.lock().insert(reg.name.clone());
             } else if !covered_by_remote {
                 // A native (in-process) workflow owns this name. The worker's
                 // handler is never dispatched to — say so instead of silently
@@ -136,7 +136,6 @@ impl RemoteHub {
     pub fn workflows_for_worker(&self, worker_id: &str) -> Vec<String> {
         self.workers
             .lock()
-            .unwrap()
             .get(worker_id)
             .map(|wfs| wfs.iter().cloned().collect())
             .unwrap_or_default()
@@ -147,7 +146,7 @@ impl RemoteHub {
     /// uses this to avoid attaching a remote worker's event subscriptions to a
     /// native workflow it never owned.
     pub fn is_owned(&self, name: &str) -> bool {
-        self.owned.lock().unwrap().contains(name)
+        self.owned.lock().contains(name)
     }
 
     /// Called when a worker disconnects (graceful stop or detected failure).
@@ -156,7 +155,7 @@ impl RemoteHub {
     /// resolved as failed immediately — otherwise each would hang `Running`
     /// until its timeout while awaiting a completion that can never arrive.
     pub fn unregister_worker(&self, worker_id: &str, registry: &Registry) {
-        let mut workers = self.workers.lock().unwrap();
+        let mut workers = self.workers.lock();
         let Some(workflows) = workers.remove(worker_id) else {
             return;
         };
@@ -167,15 +166,15 @@ impl RemoteHub {
             if !still_covered {
                 // Only remove a registration this hub installed. A native
                 // workflow that happens to share the name stays registered.
-                let ours = self.owned.lock().unwrap().remove(name);
+                let ours = self.owned.lock().remove(name);
                 if ours {
                     registry.unregister_remote(name);
                 }
-                self.queues.lock().unwrap().remove(name.as_str());
-                self.receivers.lock().unwrap().remove(name.as_str());
+                self.queues.lock().remove(name.as_str());
+                self.receivers.lock().remove(name.as_str());
 
                 let orphaned: Vec<RunId> = {
-                    let pending = self.pending.lock().unwrap();
+                    let pending = self.pending.lock();
                     pending
                         .iter()
                         .filter(|(_, entry)| entry.workflow == *name)
@@ -183,7 +182,10 @@ impl RemoteHub {
                         .collect()
                 };
                 for run_id in orphaned {
-                    if let Some(entry) = self.pending.lock().unwrap().remove(&run_id) {
+                    if let Some(entry) = self.pending.lock().remove(&run_id) {
+                        // Send fails only when the awaiting side was already
+                        // dropped (run cancelled or timed out): nobody is left
+                        // to notify, so there is nothing to recover.
                         let _ = entry.tx.send(Err(format!(
                             "workflow '{name}' has no workers remaining; lease aborted"
                         )));
@@ -206,16 +208,12 @@ impl RemoteHub {
     ) -> Result<(), WorkflowError> {
         // Validate BEFORE touching `pending` — an early return here must not
         // strand the completion channel in the map.
-        let tx = self
-            .queues
-            .lock()
-            .unwrap()
-            .get(workflow)
-            .cloned()
-            .ok_or_else(|| WorkflowError::UnknownWorkflow {
+        let tx = self.queues.lock().get(workflow).cloned().ok_or_else(|| {
+            WorkflowError::UnknownWorkflow {
                 name: workflow.to_string(),
-            })?;
-        self.pending.lock().unwrap().insert(
+            }
+        })?;
+        self.pending.lock().insert(
             run_id,
             PendingEntry {
                 tx: completion,
@@ -225,7 +223,9 @@ impl RemoteHub {
         if tx.send(Lease { run_id, input }).is_err() {
             // Queue vanished between lookup and send (last worker unregistered
             // mid-dispatch). Resolve the waiter as failed instead of leaking.
-            if let Some(entry) = self.pending.lock().unwrap().remove(&run_id) {
+            if let Some(entry) = self.pending.lock().remove(&run_id) {
+                // Same as above: a closed receiver means the run is already
+                // gone (cancelled/timed out), not an error to act on.
                 let _ = entry.tx.send(Err("remote worker channel closed".into()));
             }
             return Err(WorkflowError::Internal(
@@ -245,7 +245,6 @@ impl RemoteHub {
         let recv_arc = self
             .receivers
             .lock()
-            .unwrap()
             .get(workflow)
             .cloned()
             .ok_or_else(|| WorkflowError::UnknownWorkflow {
@@ -267,7 +266,6 @@ impl RemoteHub {
         let entry = self
             .pending
             .lock()
-            .unwrap()
             .remove(&run_id)
             .ok_or(WorkflowError::NotFound { run_id })?;
         entry

@@ -2,8 +2,8 @@ use crate::{ChannelFilter, ChannelMessage, RealtimeBus, RunId, WorkflowError};
 use async_trait::async_trait;
 use chrono::Utc;
 use futures::stream::{BoxStream, StreamExt};
+use parking_lot::RwLock;
 use std::collections::HashMap;
-use std::sync::RwLock;
 use tokio::sync::broadcast;
 
 // OCP: New channel/topic combinations are created lazily — no code changes needed
@@ -33,37 +33,31 @@ impl BroadcastRealtimeBus {
         &self,
         channel: &str,
         topic: &str,
-    ) -> Result<broadcast::Sender<ChannelMessage>, WorkflowError> {
+    ) -> broadcast::Sender<ChannelMessage> {
         // Fast path: read-only lock if channel exists
         {
-            let channels = self
-                .channels
-                .read()
-                .map_err(|e| WorkflowError::Internal(format!("realtime lock poisoned: {e}")))?;
+            let channels = self.channels.read();
             if let Some(sender) = channels
                 .get(channel)
                 .and_then(|registry| registry.topics.get(topic))
             {
-                return Ok(sender.clone());
+                return sender.clone();
             }
         }
 
         // Slow path: write lock to create channel
-        let mut channels = self
-            .channels
-            .write()
-            .map_err(|e| WorkflowError::Internal(format!("realtime lock poisoned: {e}")))?;
+        let mut channels = self.channels.write();
         let registry = channels
             .entry(channel.to_string())
             .or_insert_with(|| TopicRegistry {
                 topics: HashMap::new(),
             });
 
-        Ok(registry
+        registry
             .topics
             .entry(topic.to_string())
             .or_insert_with(|| broadcast::channel(self.capacity).0)
-            .clone())
+            .clone()
     }
 }
 
@@ -82,7 +76,7 @@ impl RealtimeBus for BroadcastRealtimeBus {
         run_id: Option<RunId>,
         message: serde_json::Value,
     ) -> Result<(), WorkflowError> {
-        let sender = self.get_or_create_sender(channel, topic)?;
+        let sender = self.get_or_create_sender(channel, topic);
         let msg = ChannelMessage {
             channel: channel.to_string(),
             topic: topic.to_string(),
@@ -105,7 +99,7 @@ impl RealtimeBus for BroadcastRealtimeBus {
         let mut receivers = Vec::new();
 
         for topic in topics {
-            let sender = self.get_or_create_sender(channel, topic)?;
+            let sender = self.get_or_create_sender(channel, topic);
             let receiver = sender.subscribe();
             receivers.push(receiver);
         }

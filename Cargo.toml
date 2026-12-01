@@ -47,3 +47,6 @@ async-stream = "0.3.6"
 dashmap = "6.2.1"
 reqwest = { version = "0.13.5", features = ["json"] }
 tower = { version = "0.5.3", features = ["util"] }
+# Sync (non-async) locking: no poisoning, so no `.unwrap()` on every lock.
+# Async guards that live across an `.await` use `tokio::sync` instead.
+parking_lot = "0.13.0"

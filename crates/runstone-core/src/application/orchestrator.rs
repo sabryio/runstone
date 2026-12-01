@@ -4,9 +4,10 @@ use crate::{
     RunId, RunSnapshot, RunStatus, StateStore, StepRecord, WorkflowError, WorkflowInvoker,
 };
 use async_trait::async_trait;
+use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use tokio::task::AbortHandle;
 
 /// Per-run entry in `running`. Inserted into the map **synchronously, before**
@@ -28,7 +29,7 @@ impl RunEntry {
     /// Aborts the task if its handle is attached; returns true when the caller
     /// (not the task's own cleanup) must remove the map entry.
     fn abort_task(&self) -> bool {
-        if let Some(handle) = self.abort.lock().unwrap().take() {
+        if let Some(handle) = self.abort.lock().take() {
             handle.abort();
             return true;
         }
@@ -46,12 +47,30 @@ fn remove_if_current(
     run_id: RunId,
     entry: &Arc<RunEntry>,
 ) {
-    let mut map = running.lock().unwrap();
+    let mut map = running.lock();
     if map
         .get(&run_id)
         .is_some_and(|current| Arc::ptr_eq(current, entry))
     {
         map.remove(&run_id);
+    }
+}
+
+/// Persists a terminal status and logs the failure instead of swallowing it.
+///
+/// These writes happen on the execution task's exit path: there is no second
+/// writer to fall back to, and a silent failure would leave the run in its
+/// previous state (`Running`, `Pending`) with nothing in the logs explaining
+/// why. Surfacing it at `error` is what makes a stuck run diagnosable.
+async fn persist_status(store: &dyn StateStore, run_id: RunId, status: RunStatus) {
+    let target = status.kind();
+    if let Err(e) = store.set_status(run_id, status).await {
+        tracing::error!(
+            run_id = %run_id,
+            status = %target,
+            error = %e,
+            "failed to persist run status; the run stays in its previous state"
+        );
     }
 }
 
@@ -68,7 +87,7 @@ struct SlotGuard {
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
-        if let Some(count) = self.counts.lock().unwrap().get_mut(&self.workflow) {
+        if let Some(count) = self.counts.lock().get_mut(&self.workflow) {
             *count = count.saturating_sub(1);
         }
     }
@@ -160,7 +179,7 @@ impl Orchestrator {
 
     /// `true` when new triggers for `workflow` are rejected by an admin pause.
     pub fn is_paused(&self, workflow: &str) -> bool {
-        self.paused.lock().unwrap().contains(workflow)
+        self.paused.lock().contains(workflow)
     }
 
     /// Single admission choke point used by every dispatch path (trigger,
@@ -172,7 +191,7 @@ impl Orchestrator {
                 "engine is draining, not accepting new runs".into(),
             ));
         }
-        if self.paused.lock().unwrap().contains(workflow) {
+        if self.paused.lock().contains(workflow) {
             return Err(WorkflowError::Internal(format!(
                 "workflow '{workflow}' is paused"
             )));
@@ -190,7 +209,7 @@ impl Orchestrator {
         let Some(limit) = limit else {
             return Ok(None);
         };
-        let mut counts = self.active_counts.lock().unwrap();
+        let mut counts = self.active_counts.lock();
         let count = counts.entry(workflow.to_string()).or_insert(0);
         if *count >= limit {
             return Err(WorkflowError::ConcurrencyLimitReached {
@@ -274,17 +293,16 @@ impl Orchestrator {
             this.clock.sleep(delay).await;
             match this.registry.get(&workflow) {
                 None => {
-                    let _ = this
-                        .store
-                        .set_status(
-                            run_id,
-                            RunStatus::Failed {
-                                error: format!(
-                                    "scheduled run aborted: workflow '{workflow}' was unregistered before fire time"
-                                ),
-                            },
-                        )
-                        .await;
+                    persist_status(
+                        &*this.store,
+                        run_id,
+                        RunStatus::Failed {
+                            error: format!(
+                                "scheduled run aborted: workflow '{workflow}' was unregistered before fire time"
+                            ),
+                        },
+                    )
+                    .await;
                 }
                 Some(def) => {
                     let fired = async {
@@ -295,15 +313,14 @@ impl Orchestrator {
                     match fired.await {
                         Ok(slot) => this.spawn_execution(run_id, def, input, slot),
                         Err(e) => {
-                            let _ = this
-                                .store
-                                .set_status(
-                                    run_id,
-                                    RunStatus::Failed {
-                                        error: e.to_string(),
-                                    },
-                                )
-                                .await;
+                            persist_status(
+                                &*this.store,
+                                run_id,
+                                RunStatus::Failed {
+                                    error: e.to_string(),
+                                },
+                            )
+                            .await;
                         }
                     }
                 }
@@ -360,7 +377,13 @@ impl Orchestrator {
             // duplicate so it doesn't double-apply side effects.
             Some(winner) => {
                 tracing::warn!(key, loser = %run_id, winner = %winner, "idempotency key claimed concurrently; cancelling duplicate run");
-                let _ = self.cancel(run_id).await;
+                if let Err(e) = self.cancel(run_id).await {
+                    tracing::warn!(
+                        run_id = %run_id,
+                        error = %e,
+                        "could not cancel duplicate run after losing the idempotency race; it may still execute"
+                    );
+                }
                 Ok(winner)
             }
         }
@@ -475,7 +498,7 @@ impl Orchestrator {
     /// run already reached a terminal state the store rejects the transition —
     /// cancelling must never destroy a `Completed` result.
     pub async fn cancel(&self, id: RunId) -> Result<(), WorkflowError> {
-        let entry = self.running.lock().unwrap().get(&id).cloned();
+        let entry = self.running.lock().get(&id).cloned();
         if let Some(entry) = &entry {
             // Flag FIRST, then abort: whichever side of the registration race
             // we land on, the task either sees the flag or gets aborted.
@@ -535,7 +558,7 @@ impl Orchestrator {
 
         // Register BEFORE spawning so no cancel can slip past unobserved.
         let entry = Arc::new(RunEntry::default());
-        self.running.lock().unwrap().insert(run_id, entry.clone());
+        self.running.lock().insert(run_id, entry.clone());
         let entry_task = Arc::clone(&entry);
         let running_task = Arc::clone(&running);
 
@@ -584,7 +607,7 @@ impl Orchestrator {
             // Cancel may have landed between the flag check above and the
             // claim; its `Cancelled` must not be undone by a late start.
             if entry_task.cancelled.load(Ordering::SeqCst) {
-                let _ = store.set_status(run_id, RunStatus::Cancelled).await;
+                persist_status(&*store, run_id, RunStatus::Cancelled).await;
                 remove_if_current(&running_task, run_id, &entry_task);
                 return;
             }
@@ -622,19 +645,17 @@ impl Orchestrator {
 
             match result {
                 Ok(output) => {
-                    let _ = store
-                        .set_status(run_id, RunStatus::Completed { output })
-                        .await;
+                    persist_status(&*store, run_id, RunStatus::Completed { output }).await;
                 }
                 Err(e) => {
-                    let _ = store
-                        .set_status(
-                            run_id,
-                            RunStatus::Failed {
-                                error: e.to_string(),
-                            },
-                        )
-                        .await;
+                    persist_status(
+                        &*store,
+                        run_id,
+                        RunStatus::Failed {
+                            error: e.to_string(),
+                        },
+                    )
+                    .await;
                     // Emit system lifecycle event so user workflows subscribed
                     // to "workflow/run.failed" can react (alerting, dead-letter
                     // processors, audit trails, etc.).
@@ -652,7 +673,7 @@ impl Orchestrator {
                     let payload = if is_failure_handler {
                         None
                     } else {
-                        serde_json::to_value(crate::RunFailedPayload {
+                        match serde_json::to_value(crate::RunFailedPayload {
                             error: crate::RunFailedError {
                                 message: e.to_string(),
                                 name: "WorkflowError".into(),
@@ -660,22 +681,38 @@ impl Orchestrator {
                             workflow_id: def.name().to_string(),
                             run_id,
                             input: input.clone(),
-                        })
-                        .ok()
+                        }) {
+                            Ok(payload) => Some(payload),
+                            Err(ser_err) => {
+                                tracing::error!(
+                                    run_id = %run_id,
+                                    error = %ser_err,
+                                    "could not serialize the workflow/run.failed payload; no failure event emitted"
+                                );
+                                None
+                            }
+                        }
                     };
                     if let Some(payload) = payload {
                         // Use the orchestrator (not the raw bus) so
                         // publish_correlated fans out to subscribed workflows.
-                        let _ = this
+                        if let Err(pub_err) = this
                             .publish_correlated("workflow/run.failed", None, payload)
-                            .await;
+                            .await
+                        {
+                            tracing::error!(
+                                run_id = %run_id,
+                                error = %pub_err,
+                                "could not emit workflow/run.failed; failure handlers were not notified"
+                            );
+                        }
                     }
                 }
             }
             remove_if_current(&running, run_id, &entry_task);
         });
 
-        *entry.abort.lock().unwrap() = Some(handle.abort_handle());
+        *entry.abort.lock() = Some(handle.abort_handle());
         // Close the last gap: cancel flagged us while the handle was being
         // attached. Abort now and take over cleanup, since the flag check at
         // task start has already been passed.
@@ -734,15 +771,14 @@ impl WorkflowInvoker for Orchestrator {
             // Without this branch a failed sub-call stayed `Pending` forever,
             // haunting /metrics and GET /runs with phantom rows.
             Err(e) => {
-                let _ = self
-                    .store
-                    .set_status(
-                        run_id,
-                        RunStatus::Failed {
-                            error: e.to_string(),
-                        },
-                    )
-                    .await;
+                persist_status(
+                    &*self.store,
+                    run_id,
+                    RunStatus::Failed {
+                        error: e.to_string(),
+                    },
+                )
+                .await;
                 return Err(e);
             }
         };
@@ -907,9 +943,10 @@ mod test {
     // ========================================================================
 
     use async_trait::async_trait;
+    use parking_lot::Mutex;
     use std::collections::HashMap;
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
-    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     /// Global gate registry: workflows park on a `watch` channel keyed by
@@ -932,7 +969,6 @@ mod test {
     fn gate_rx(name: &str) -> tokio::sync::watch::Receiver<bool> {
         gates()
             .lock()
-            .unwrap()
             .entry(name.to_string())
             .or_insert_with(|| tokio::sync::watch::channel(false))
             .1
@@ -940,7 +976,7 @@ mod test {
     }
 
     fn open_gate(name: &str) {
-        let mut map = gates().lock().unwrap();
+        let mut map = gates().lock();
         let (tx, _) = map
             .entry(name.to_string())
             .or_insert_with(|| tokio::sync::watch::channel(false));
