@@ -10,10 +10,8 @@
 use std::time::Duration;
 
 use embedded_examples::util;
-use embedded_examples::workflows::drip::{
-    DAY, DripOutput, EmailClickedEvent, SignupDripCampaign,
-};
-use workflow_engine::{Event, Registry};
+use embedded_examples::workflows::drip::{DripOutput, EmailClickedEvent, SignupDripCampaign, DAY};
+use runstone::{Event, Registry};
 
 #[tokio::main]
 async fn main() {
@@ -95,7 +93,9 @@ async fn main() {
     println!("ctx.waitForEvent(event,          ctx.wait_for_event::<EmailClickedEvent>(");
     println!("  correlationId, timeoutMs)        Some(&email), 3 * DAY)");
     println!("step.sleep(\"delay\", \"1 day\")     ctx.sleep(\"delay\", DAY)");
-    println!("if (clickEvent) {{ … }}           match wait_for_event {{ Ok(_) => …, Err(_) => … }}");
+    println!(
+        "if (clickEvent) {{ … }}           match wait_for_event {{ Ok(_) => …, Err(_) => … }}"
+    );
 
     println!("\n✓ done");
 }

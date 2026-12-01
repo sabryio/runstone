@@ -5,7 +5,7 @@
  * Each scorer is a separate workflow for reusability and checkpointing.
  *
  * Run:
- *   cargo run -p http-server           # terminal 1 (Rust engine)
+ *   cargo run -p runstone-http           # terminal 1 (Rust engine)
  *   bun examples/ai-eval/index.ts         # terminal 2 (TypeScript worker)
  */
 import { createWorkflowClient, createWorker } from "../../src/index.js";

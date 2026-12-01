@@ -3,13 +3,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use workflow_engine::{
+use runstone::{
     BroadcastRealtimeBus, MemoryEventBus, MemoryStateStore, Orchestrator, Registry, RunId,
     RunSnapshot, StepRecord,
 };
 
 /// Builds a fully in-memory engine — the embedded equivalent of
-/// `cargo run -p http-server` plus `createWorker({ workflows })`.
+/// `cargo run -p runstone-http` plus `createWorker({ workflows })`.
 ///
 /// There is no worker/client split in-process: registering workflows on the
 /// registry IS the worker starting, and the returned Orchestrator IS the
@@ -24,10 +24,14 @@ pub fn engine(registry: Registry) -> Arc<Orchestrator> {
 /// The equivalent of `run.wait({ timeoutMs })` — polls until the run reaches a
 /// terminal state, then returns the completed output JSON.
 /// Panics (demo-style) on failure or timeout.
-pub async fn wait_for_output(orch: &Orchestrator, id: RunId, timeout: Duration) -> serde_json::Value {
+pub async fn wait_for_output(
+    orch: &Orchestrator,
+    id: RunId,
+    timeout: Duration,
+) -> serde_json::Value {
     let snap = wait_for_run(orch, id, timeout).await;
     match snap.status {
-        workflow_engine::RunStatus::Completed { output } => output,
+        runstone::RunStatus::Completed { output } => output,
         other => panic!("expected Completed for run {id}, got {}", other.label()),
     }
 }
@@ -40,8 +44,8 @@ pub async fn wait_for_run(orch: &Orchestrator, id: RunId, timeout: Duration) -> 
         let snap = orch.get_run(id).await.expect("run row exists");
         if snap.status.is_terminal() {
             match &snap.status {
-                workflow_engine::RunStatus::Completed { .. } => return snap,
-                workflow_engine::RunStatus::Failed { error } => {
+                runstone::RunStatus::Completed { .. } => return snap,
+                runstone::RunStatus::Failed { error } => {
                     panic!("run {id} failed: {error}");
                 }
                 _ => return snap,
@@ -66,7 +70,7 @@ pub async fn wait_for_completed_workflow(
     let deadline = Instant::now() + timeout;
     loop {
         let page = orch
-            .list_runs(workflow_engine::RunFilter {
+            .list_runs(runstone::RunFilter {
                 workflow: Some(workflow.to_string()),
                 ..Default::default()
             })
@@ -75,7 +79,7 @@ pub async fn wait_for_completed_workflow(
         if let Some(snap) = page
             .items
             .into_iter()
-            .find(|r| matches!(r.status, workflow_engine::RunStatus::Completed { .. }))
+            .find(|r| matches!(r.status, runstone::RunStatus::Completed { .. }))
         {
             return snap;
         }

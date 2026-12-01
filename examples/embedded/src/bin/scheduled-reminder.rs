@@ -12,7 +12,7 @@ use std::time::Duration;
 use chrono::Utc;
 use embedded_examples::util;
 use embedded_examples::workflows::reminder::{EmailResult, SendReminder};
-use workflow_engine::Registry;
+use runstone::Registry;
 
 #[tokio::main]
 async fn main() {
@@ -79,7 +79,7 @@ async fn main() {
     match tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let s = orch.get_run(short_run).await.unwrap();
-            if matches!(s.status, workflow_engine::RunStatus::Completed { .. }) {
+            if matches!(s.status, runstone::RunStatus::Completed { .. }) {
                 break s;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -88,8 +88,7 @@ async fn main() {
     .await
     {
         Ok(snap) => {
-            let out: EmailResult =
-                serde_json::from_value(snap.into_completed_output()).unwrap();
+            let out: EmailResult = serde_json::from_value(snap.into_completed_output()).unwrap();
             println!("✓ Scheduled email sent after delay: {}", out.id);
         }
         Err(_) => println!("⚠️  Still pending or timed out"),
@@ -111,10 +110,10 @@ async fn main() {
 trait CompletedOutput {
     fn into_completed_output(self) -> serde_json::Value;
 }
-impl CompletedOutput for workflow_engine::RunSnapshot {
+impl CompletedOutput for runstone::RunSnapshot {
     fn into_completed_output(self) -> serde_json::Value {
         match self.status {
-            workflow_engine::RunStatus::Completed { output } => output,
+            runstone::RunStatus::Completed { output } => output,
             other => panic!("expected Completed, got {}", other.label()),
         }
     }

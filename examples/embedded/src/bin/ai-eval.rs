@@ -10,12 +10,10 @@
 use std::time::Duration;
 
 use embedded_examples::util;
-use embedded_examples::workflows::eval::{
-    RunAgentWithEval, RunAgentWithParallelEval,
-};
-use embedded_examples::workflows::eval::{ScoreConciseness, ScoreHelpfulness, ScoreToolEfficiency};
 use embedded_examples::workflows::eval::EvalOutput;
-use workflow_engine::Registry;
+use embedded_examples::workflows::eval::{RunAgentWithEval, RunAgentWithParallelEval};
+use embedded_examples::workflows::eval::{ScoreConciseness, ScoreHelpfulness, ScoreToolEfficiency};
+use runstone::Registry;
 
 #[tokio::main]
 async fn main() {
@@ -48,9 +46,18 @@ async fn main() {
     let preview: String = result1.content.chars().take(100).collect();
     println!("  {preview}...");
     println!("\n→ Scores:");
-    println!("  Conciseness:     {:.0}%", result1.scores.conciseness * 100.0);
-    println!("  Helpfulness:     {:.0}%", result1.scores.helpfulness * 100.0);
-    println!("  Tool Efficiency: {:.0}%", result1.scores.tool_efficiency * 100.0);
+    println!(
+        "  Conciseness:     {:.0}%",
+        result1.scores.conciseness * 100.0
+    );
+    println!(
+        "  Helpfulness:     {:.0}%",
+        result1.scores.helpfulness * 100.0
+    );
+    println!(
+        "  Tool Efficiency: {:.0}%",
+        result1.scores.tool_efficiency * 100.0
+    );
     println!("\n→ Score Details:");
     for s in &result1.score_details {
         println!("  {}: {:.2} - {}", s.name, s.value, s.reason);
@@ -74,9 +81,18 @@ async fn main() {
     let preview: String = result2.content.chars().take(100).collect();
     println!("  {preview}...");
     println!("\n→ Scores (computed in parallel):");
-    println!("  Conciseness:     {:.0}%", result2.scores.conciseness * 100.0);
-    println!("  Helpfulness:     {:.0}%", result2.scores.helpfulness * 100.0);
-    println!("  Tool Efficiency: {:.0}%", result2.scores.tool_efficiency * 100.0);
+    println!(
+        "  Conciseness:     {:.0}%",
+        result2.scores.conciseness * 100.0
+    );
+    println!(
+        "  Helpfulness:     {:.0}%",
+        result2.scores.helpfulness * 100.0
+    );
+    println!(
+        "  Tool Efficiency: {:.0}%",
+        result2.scores.tool_efficiency * 100.0
+    );
 
     // ── Execution trace ───────────────────────────────────────────────────
     println!("\n\n═══ Execution Trace (Demo 1) ═══");

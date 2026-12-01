@@ -10,8 +10,10 @@
 use std::time::Duration;
 
 use embedded_examples::util;
-use embedded_examples::workflows::invoice::{InvoiceOutput, ProcessRefund, RefundOutput, SendInvoice};
-use workflow_engine::Registry;
+use embedded_examples::workflows::invoice::{
+    InvoiceOutput, ProcessRefund, RefundOutput, SendInvoice,
+};
+use runstone::Registry;
 
 #[tokio::main]
 async fn main() {

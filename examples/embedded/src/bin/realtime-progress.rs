@@ -14,7 +14,7 @@ use std::time::Duration;
 use embedded_examples::util;
 use embedded_examples::workflows::task::{ProcessTask, TASK_CHANNEL};
 use futures::StreamExt;
-use workflow_engine::{ChannelFilter, RealtimeBus, Registry};
+use runstone::{ChannelFilter, RealtimeBus, Registry};
 
 #[tokio::main]
 async fn main() {
@@ -22,10 +22,10 @@ async fn main() {
 
     let mut registry = Registry::new();
     registry.register(ProcessTask);
-    let store = workflow_engine::MemoryStateStore::new();
-    let bus = workflow_engine::MemoryEventBus::new();
-    let realtime = std::sync::Arc::new(workflow_engine::BroadcastRealtimeBus::new());
-    let orch = std::sync::Arc::new(workflow_engine::Orchestrator::new(
+    let store = runstone::MemoryStateStore::new();
+    let bus = runstone::MemoryEventBus::new();
+    let realtime = std::sync::Arc::new(runstone::BroadcastRealtimeBus::new());
+    let orch = std::sync::Arc::new(runstone::Orchestrator::new(
         registry,
         store,
         bus.clone(),
@@ -50,7 +50,9 @@ async fn main() {
         .subscribe(
             TASK_CHANNEL,
             &["started", "progress", "completed"],
-            Some(ChannelFilter { run_id: Some(run_id) }),
+            Some(ChannelFilter {
+                run_id: Some(run_id),
+            }),
         )
         .await
         .unwrap();
@@ -59,7 +61,10 @@ async fn main() {
         let ts = msg.timestamp.format("%H:%M:%S");
         match msg.topic.as_str() {
             "started" => {
-                println!("[{ts}] 🎬 Task started: {}", msg.data["taskId"].as_str().unwrap_or("?"));
+                println!(
+                    "[{ts}] 🎬 Task started: {}",
+                    msg.data["taskId"].as_str().unwrap_or("?")
+                );
             }
             "progress" => {
                 let percent = msg.data["percent"].as_u64().unwrap_or(0);
@@ -83,8 +88,11 @@ async fn main() {
     // Final result.
     let snap = util::wait_for_run(&orch, run_id, Duration::from_secs(30)).await;
     match snap.status {
-        workflow_engine::RunStatus::Completed { output } => {
-            println!("📦 Final result: {}", serde_json::to_string(&output).unwrap())
+        runstone::RunStatus::Completed { output } => {
+            println!(
+                "📦 Final result: {}",
+                serde_json::to_string(&output).unwrap()
+            )
         }
         other => panic!("expected Completed, got {}", other.label()),
     }

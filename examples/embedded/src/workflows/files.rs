@@ -7,8 +7,8 @@
 //! re-fetching — exactly `ctx.fetch`'s semantics, minus the wire hop.
 
 use futures::future::BoxFuture;
+use runstone::{Context, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, Workflow, WorkflowError};
 
 // ── Event ──────────────────────────────────────────────────────────────────
 
@@ -17,7 +17,7 @@ pub struct TextFileRetrieveEvent {
     pub url: String,
 }
 
-impl workflow_engine::Event for TextFileRetrieveEvent {
+impl runstone::Event for TextFileRetrieveEvent {
     const NAME: &'static str = "textFile/retrieve";
 }
 
@@ -31,7 +31,11 @@ pub struct FetchedResponse {
 
 /// Fetches `url` inside a named checkpointed step. On retry the cached
 /// response is returned without another network call.
-async fn fetch_step(ctx: &Context, name: &str, url: &str) -> Result<FetchedResponse, WorkflowError> {
+async fn fetch_step(
+    ctx: &Context,
+    name: &str,
+    url: &str,
+) -> Result<FetchedResponse, WorkflowError> {
     let url = url.to_string();
     ctx.step(name, move || async move {
         let resp = reqwest::get(&url)
@@ -128,8 +132,8 @@ impl Workflow for ProcessFiles {
     type Input = ProcessFilesInput;
     type Output = ProcessFilesOutput;
 
-    fn config(&self) -> workflow_engine::WorkflowConfig {
-        workflow_engine::WorkflowConfig {
+    fn config(&self) -> runstone::WorkflowConfig {
+        runstone::WorkflowConfig {
             concurrency_limit: Some(10), // "At most 10 runs simultaneously"
             ..Default::default()
         }

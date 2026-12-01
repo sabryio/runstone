@@ -16,7 +16,7 @@
  * If step 3 fails, retry starts at step 3 WITHOUT re-running steps 1-2.
  *
  * Run:
- *   cargo run -p http-server                # terminal 1 (Rust engine)
+ *   cargo run -p runstone-http                # terminal 1 (Rust engine)
  *   bun examples/flight-booking/index.ts       # terminal 2 (TypeScript worker)
  */
 import { createWorkflowClient, createWorker } from "../../src/index.js";

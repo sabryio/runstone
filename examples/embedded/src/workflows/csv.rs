@@ -3,8 +3,8 @@
 //! `registry.subscribe("imports/csv.uploaded", "process_csv", identity)`).
 
 use futures::future::BoxFuture;
+use runstone::{Context, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, Workflow, WorkflowError};
 
 // ── Event definition (defineEvent equivalent) ──────────────────────────────
 
@@ -14,7 +14,7 @@ pub struct CsvUploadedEvent {
     pub user_id: String,
 }
 
-impl workflow_engine::Event for CsvUploadedEvent {
+impl runstone::Event for CsvUploadedEvent {
     const NAME: &'static str = "imports/csv.uploaded";
 }
 
@@ -40,10 +40,8 @@ fn download_file(seed: u64) -> Vec<CsvRow> {
 }
 
 fn validate_rows(rows: &[CsvRow]) -> (Vec<CsvRow>, Vec<CsvRow>) {
-    let (valid, invalid): (Vec<_>, Vec<_>) = rows
-        .iter()
-        .enumerate()
-        .partition(|(i, _)| i % 31 != 0);
+    let (valid, invalid): (Vec<_>, Vec<_>) =
+        rows.iter().enumerate().partition(|(i, _)| i % 31 != 0);
     (
         valid.into_iter().map(|(_, r)| r.clone()).collect(),
         invalid.into_iter().map(|(_, r)| r.clone()).collect(),
@@ -106,10 +104,7 @@ impl Workflow for ProcessCsv {
 
             // Step 4: notify the uploader.
             ctx.step("notify-user", || async {
-                ctx.log(&format!(
-                    "notifying {} — import finished",
-                    input.user_id
-                ));
+                ctx.log(&format!("notifying {} — import finished", input.user_id));
                 Ok(())
             })
             .await?;

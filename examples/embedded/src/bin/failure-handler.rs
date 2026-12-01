@@ -10,8 +10,10 @@
 use std::time::Duration;
 
 use embedded_examples::util;
-use embedded_examples::workflows::datadog::{FlakyImportInput, FlakyImporter, SendFailuresToDatadog};
-use workflow_engine::Registry;
+use embedded_examples::workflows::datadog::{
+    FlakyImportInput, FlakyImporter, SendFailuresToDatadog,
+};
+use runstone::Registry;
 
 #[tokio::main]
 async fn main() {
@@ -49,7 +51,7 @@ async fn main() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     match snap.status {
-        workflow_engine::RunStatus::Failed { error } => {
+        runstone::RunStatus::Failed { error } => {
             println!("  ✓ Run failed as expected: {error}\n")
         }
         other => panic!("expected failure, got {}", other.label()),

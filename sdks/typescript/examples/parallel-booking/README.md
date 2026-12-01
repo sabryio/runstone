@@ -79,7 +79,7 @@ Retry:
 
 ```bash
 # Terminal 1: Start the Rust engine
-cargo run -p http-server
+cargo run -p runstone-http
 
 # Terminal 2: Run the parallel booking demo
 bun examples/parallel-booking/index.ts

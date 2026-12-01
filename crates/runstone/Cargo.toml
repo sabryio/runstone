@@ -1,0 +1,48 @@
+[package]
+name = "runstone"
+description = "Runstone: a durable workflow engine — durable runs, checkpointed steps, event-driven and direct triggers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/runstone"
+keywords = ["workflow", "orchestration", "durable", "async", "engine"]
+categories = ["asynchronous", "development-tools"]
+
+[lib]
+name = "runstone"
+path = "src/lib.rs"
+
+# `cargo install runstone` installs the server; the same binary is what the
+# library's `serve` helper runs.
+[[bin]]
+name = "runstone"
+path = "src/bin/runstone.rs"
+required-features = ["http"]
+
+[features]
+# The umbrella ships the server by default so `cargo install runstone` works
+# with no flags. Embedders that want the engine alone use
+# `default-features = false` (or depend on `runstone-core`).
+default = ["http"]
+# Re-exports the HTTP/JSON adapter as `runstone::http` (axum, router, server).
+http = ["dep:runstone-http"]
+# Re-exports the virtual-time test harness (`test_client`, `TestEngine`).
+testing = ["runstone-core/testing"]
+
+[dependencies]
+runstone-core.workspace = true
+runstone-http = { workspace = true, optional = true }
+# Used by the `runstone` binary (`#[tokio::main]`, startup tracing). Already in
+# the tree transitively via the core crate, so this costs nothing.
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# Only so the examples in the crate docs compile (serde types, futures, axum).
+serde.workspace = true
+serde_json.workspace = true
+futures.workspace = true
+axum.workspace = true

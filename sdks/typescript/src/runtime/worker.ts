@@ -21,15 +21,34 @@ export interface Worker {
 }
 
 /**
+ * The worker's lifecycle, stated explicitly.
+ *
+ * ```text
+ * idle ──► starting ──► running ──► stopping ──► stopped
+ *            │                          ▲            │
+ *            └──────── stopping ◄───────┘            │
+ *                                                    └──► starting (restart)
+ * ```
+ *
+ * The state exists to close two races the old boolean could not express:
+ * `stop()` during `start()`'s registration request (which used to flip
+ * `running = true` after the stop and resurrect the worker), and a second
+ * `start()` (which used to spawn a duplicate poll loop per workflow).
+ */
+type WorkerState = "idle" | "starting" | "running" | "stopping" | "stopped";
+
+/**
  * Creates a worker that registers workflows, polls for runs, executes them,
  * and posts results back. Uses AbortController for instant shutdown.
  */
 export function createWorker(opts: WorkerOptions): Worker {
   const baseUrl = opts.url.replace(/\/$/, "");
   const workerId = opts.workerId ?? crypto.randomUUID();
-  let running = false;
+  let state: WorkerState = "idle";
+  /** In-flight registration, awaited by stop() so DELETE cannot overtake POST. */
+  let registration: Promise<void> | null = null;
   const controllers = new Set<AbortController>();
-  const loops: Promise<void>[] = [];
+  let loops: Promise<void>[] = [];
 
   async function register(): Promise<void> {
     const executableWorkflows = opts.workflows.filter((w) => w.handler != null);
@@ -98,11 +117,19 @@ export function createWorker(opts: WorkerOptions): Worker {
       const output = await def.handler(ctx, input);
       def.output.parse(output);
 
-      await fetch(`${baseUrl}${API.INTERNAL_COMPLETE(runId)}`, {
+      // A rejected completion leaves the run Running forever, so surface it
+      // instead of dropping the response on the floor; the catch below then
+      // reports the failure to the engine as well.
+      const done = await fetch(`${baseUrl}${API.INTERNAL_COMPLETE(runId)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ ok: { output } }),
       });
+      if (!done.ok) {
+        throw new Error(
+          `completing run ${runId} failed: ${done.status} ${await done.text()}`,
+        );
+      }
     } catch (err) {
       await fetch(`${baseUrl}${API.INTERNAL_COMPLETE(runId)}`, {
         method: "POST",
@@ -116,7 +143,7 @@ export function createWorker(opts: WorkerOptions): Worker {
   }
 
   async function loopFor(def: WorkflowDefinition<any, any>): Promise<void> {
-    while (running) {
+    while (state === "running") {
       try {
         await pollOnce(def);
       } catch (err) {
@@ -129,17 +156,44 @@ export function createWorker(opts: WorkerOptions): Worker {
 
   return {
     async start() {
-      await register();
-      running = true;
-      for (const def of opts.workflows) {
-        loops.push(loopFor(def));
+      if (state === "starting" || state === "running") {
+        throw new Error("worker.start() called while the worker is already running");
       }
+      if (state === "stopping") {
+        throw new Error("worker.start() called while the worker is stopping; await stop() first");
+      }
+
+      state = "starting";
+      registration = register();
+      try {
+        await registration;
+      } catch (err) {
+        if (state === "starting") state = "idle";
+        throw err;
+      } finally {
+        registration = null;
+      }
+
+      // stop() landed while registration was in flight: it owns the cleanup
+      // (and the unregister), so do not resurrect the worker here.
+      if (state !== "starting") return;
+
+      state = "running";
+      loops = opts.workflows.map((def) => loopFor(def));
     },
+
     async stop() {
-      running = false;
+      if (state === "idle" || state === "stopped" || state === "stopping") return;
+
+      state = "stopping";
       for (const controller of controllers) controller.abort();
       await Promise.all(loops);
+      loops = [];
+      // Wait for a registration that is still in flight: sending DELETE first
+      // would let the late POST leave a ghost worker registered on the server.
+      await registration?.catch(() => {});
       await unregister();
+      state = "stopped";
     },
   };
 }

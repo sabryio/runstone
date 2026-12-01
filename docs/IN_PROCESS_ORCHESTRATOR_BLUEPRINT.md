@@ -113,7 +113,7 @@ None needed — this is purely additive.
 
 - Add `createInProcessOrchestrator()` factory function
 - Export from `src/index.ts` alongside existing exports
-- Add separate export path: `@workflow-engine/client/in-process`
+- Add separate export path: `@runstone/client/in-process`
 
 ### 5. Write tests (zero Rust dependencies)
 
@@ -192,7 +192,7 @@ Pure TypeScript with no external runtime dependencies (no WASM, no HTTP) is the 
 ### Basic Usage
 
 ```typescript
-import { createInProcessOrchestrator, defineWorkflow } from "@workflow-engine/client";
+import { createInProcessOrchestrator, defineWorkflow } from "@runstone/client";
 import { z } from "zod";
 
 const processData = defineWorkflow({
@@ -262,7 +262,7 @@ When users hit limitations, provide clear migration guidance:
 throw new Error(
   `ctx.waitForEvent() requires distributed mode. ` +
   `In-process orchestrator does not support event subscriptions. ` +
-  `See migration guide: https://github.com/your-org/workflow-engine/docs/MIGRATION.md`
+  `See migration guide: https://github.com/your-org/runstone/docs/MIGRATION.md`
 );
 ```
 
@@ -401,7 +401,7 @@ describe("InProcessOrchestrator", () => {
 
 ### Migration steps
 
-1. Install Rust engine: `cargo run -p http-server`
+1. Install Rust engine: `cargo run -p runstone`
 2. Replace `createInProcessOrchestrator` with `createWorker`
 3. Use `createWorkflowClient` to trigger workflows
 4. No handler code changes needed — same `defineWorkflow` API

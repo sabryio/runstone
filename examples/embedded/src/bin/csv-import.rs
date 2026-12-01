@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use embedded_examples::util;
 use embedded_examples::workflows::csv::{CsvImportOutput, CsvUploadedEvent, ProcessCsv};
-use workflow_engine::{Event, Registry, RunFilter};
+use runstone::{Event, Registry, RunFilter};
 
 #[tokio::main]
 async fn main() {

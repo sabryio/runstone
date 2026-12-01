@@ -9,7 +9,7 @@
  * without re-executing earlier successful steps.
  *
  * Run:
- *   cargo run -p http-server               # terminal 1 (Rust engine)
+ *   cargo run -p runstone-http               # terminal 1 (Rust engine)
  *   bun examples/basic-invoice/index.ts       # terminal 2 (TypeScript worker)
  */
 import { createWorkflowClient, createWorker } from "../../src/index.js";

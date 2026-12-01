@@ -73,7 +73,7 @@ try {
 
 ```bash
 # Terminal 1: Start the Rust engine
-cargo run -p http-server
+cargo run -p runstone-http
 
 # Terminal 2: Run the drip campaign demo
 bun examples/drip-campaign/index.ts

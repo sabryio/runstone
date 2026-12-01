@@ -26,7 +26,7 @@
  * event-driven workflow — no polling, no manual wiring.
  *
  * Run:
- *   cargo run -p http-server                    # terminal 1 (Rust engine)
+ *   cargo run -p runstone-http                    # terminal 1 (Rust engine)
  *   bun examples/failure-handler/index.ts       # terminal 2 (TypeScript worker)
  */
 import { createWorkflowClient, createWorker } from "../../src/index.js";

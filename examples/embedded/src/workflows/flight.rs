@@ -3,8 +3,8 @@
 //! resumes from the first un-checkpointed step.
 
 use futures::future::BoxFuture;
+use runstone::{Context, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, Workflow, WorkflowError};
 
 // ── Mock API calls (replace with real clients) ─────────────────────────────
 

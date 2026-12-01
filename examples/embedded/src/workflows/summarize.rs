@@ -3,8 +3,8 @@
 //! workflow invoked via `ctx.call` (the analog of Inngest's `step.invoke`).
 
 use futures::future::BoxFuture;
+use runstone::{Context, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, Workflow, WorkflowError};
 
 // ── chat_completion — the shared, rate-limited GPT-4 workflow ──────────────
 
@@ -91,7 +91,10 @@ impl Workflow for ChatCompletion {
             // Rate-limited GPT-4 call — all workflows share this bottleneck.
             let response: CompletionOutput = ctx
                 .step("call-openai", || async {
-                    ctx.log(&format!("calling OpenAI with {} messages", input.messages.len()));
+                    ctx.log(&format!(
+                        "calling OpenAI with {} messages",
+                        input.messages.len()
+                    ));
                     Ok(call_openai(&input.messages))
                 })
                 .await?;
@@ -127,7 +130,7 @@ pub struct ContentSummarizeEvent {
     pub client_id: String,
 }
 
-impl workflow_engine::Event for ContentSummarizeEvent {
+impl runstone::Event for ContentSummarizeEvent {
     const NAME: &'static str = "ai/summarize.content";
 }
 
@@ -137,9 +140,15 @@ struct VectorMatch {
 
 fn query_vector_db() -> Vec<VectorMatch> {
     vec![
-        VectorMatch { text: "Product launch announcement scheduled for next quarter." },
-        VectorMatch { text: "Customer engagement metrics show 40% increase." },
-        VectorMatch { text: "New features include AI-powered recommendations." },
+        VectorMatch {
+            text: "Product launch announcement scheduled for next quarter.",
+        },
+        VectorMatch {
+            text: "Customer engagement metrics show 40% increase.",
+        },
+        VectorMatch {
+            text: "New features include AI-powered recommendations.",
+        },
     ]
 }
 
@@ -163,7 +172,10 @@ impl Workflow for SummarizeContent {
             // Step 1: vector DB lookup for relevant context.
             let matches: Vec<String> = ctx
                 .step("query-vectordb", || async {
-                    ctx.log(&format!("querying vector DB for content: {}", input.content_id));
+                    ctx.log(&format!(
+                        "querying vector DB for content: {}",
+                        input.content_id
+                    ));
                     Ok(query_vector_db()
                         .into_iter()
                         .map(|m| m.text.to_string())
@@ -174,7 +186,10 @@ impl Workflow for SummarizeContent {
             // Step 2: read the transcript from S3.
             let transcript: String = ctx
                 .step("read-s3-file", || async {
-                    ctx.log(&format!("reading file: s3://{}/{}", input.bucket, input.key));
+                    ctx.log(&format!(
+                        "reading file: s3://{}/{}",
+                        input.bucket, input.key
+                    ));
                     Ok(TRANSCRIPT.to_string())
                 })
                 .await?;
@@ -205,13 +220,20 @@ impl Workflow for SummarizeContent {
             let summary: String = ctx
                 .step("save-to-db", || async {
                     ctx.log("saving summary to database");
-                    Ok(format!("summary_{}_{}", crate::util::now_millis(), summary.len()))
+                    Ok(format!(
+                        "summary_{}_{}",
+                        crate::util::now_millis(),
+                        summary.len()
+                    ))
                 })
                 .await?;
 
             // Step 5: notify the client.
             ctx.step("websocket-push-to-client", || async {
-                ctx.log(&format!("pushing notification to client: {}", input.client_id));
+                ctx.log(&format!(
+                    "pushing notification to client: {}",
+                    input.client_id
+                ));
                 Ok(())
             })
             .await?;

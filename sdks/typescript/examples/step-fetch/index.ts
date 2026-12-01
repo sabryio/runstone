@@ -19,7 +19,7 @@
  *   ✓ Parallel fetches via Promise.all — all dispatched concurrently to Rust
  *
  * Run:
- *   cargo run -p http-server               # terminal 1 (Rust engine)
+ *   cargo run -p runstone-http               # terminal 1 (Rust engine)
  *   bun examples/step-fetch/index.ts       # terminal 2 (TypeScript worker)
  */
 import { createWorkflowClient, createWorker } from "../../src/index.js";

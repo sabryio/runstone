@@ -1,8 +1,10 @@
-# Workflow Engine
+# Runstone
 
-A durable workflow engine with a Rust core and a network API, built to combine
-Inngest's event-driven fan-out with Trigger.dev's direct-invocation model as
-one first-class surface — triggered and consumed from any language over HTTP,
+**Runs that don't forget.**
+
+Runstone is a durable workflow engine with a Rust core and a network API, built
+to combine Inngest's event-driven fan-out with Trigger.dev's direct-invocation
+model as one first-class surface - triggered and consumed from any language over HTTP,
 with a Rust-native workflow author experience and a TypeScript SDK (client +
 worker) available today.
 
@@ -35,7 +37,7 @@ worker) available today.
 - **`ctx.waitForEvent`** — mid-workflow event suspension with correlation ID
   scoping; publish with `correlation_id` to route events to the right waiter.
 - **In-process test harness** — enable the `testing` cargo feature and
-  `workflow_engine::test_client` gives you a full `Orchestrator` backed by a
+  `runstone::test_client` gives you a full `Orchestrator` backed by a
   virtual clock (`advance_time` fast-forwards `ctx.sleep` instantly) plus
   `assert_step_ran` / `mock_step`.
 - **Embedded Rust examples** — `examples/embedded` mirrors every TypeScript
@@ -43,37 +45,45 @@ worker) available today.
 
 ## Tech Stack
 
-**Core Library (Rust, edition 2021):**
+**Core engine** (`crates/runstone-core`, crate `runstone-core`):
+- **Workflow & Context API** — `Workflow` trait, `Context` for step execution, checkpointing
+- **Orchestrator** — Dispatch, retry, timeout, concurrency control, cancellation
+- **Registry** — Dynamic workflow registration (workers register on connect)
+- **Admin Client** — Pause/resume workflows, drain engine, dead-letter management
+- **Remote workflows** — `RemoteHub` for language-agnostic worker coordination
+- **Built-in adapters** — `MemoryStateStore`, `MemoryEventBus` (in-memory durability)
+- **Test utilities** — `TestClock`, `TestEngine` with `advance_time`, `assert_step_ran`, `mock_step`
+  (behind the `testing` feature)
+- Zero transport dependencies: no axum, no reqwest, no I/O in the domain
 
-Single `workflow-engine` crate containing:
-- **Workflow & Context API** - `Workflow` trait, `Context` for step execution, checkpointing
-- **Orchestrator** - Dispatch, retry, timeout, concurrency control, cancellation
-- **Registry** - Dynamic workflow registration (workers register on connect)
-- **Admin Client** - Pause/resume workflows, drain engine, dead-letter management
-- **Remote workflows** - `RemoteHub` for language-agnostic worker coordination
-- **Built-in adapters** - `MemoryStateStore`, `MemoryEventBus` (in-memory durability)
-- **Test utilities** - `TestClock`, `TestEngine` with `advance_time`, `assert_step_ran`, `mock_step`
+Key dependencies: `tokio` 1.54 (full), `serde` 1.0.229 / `serde_json` 1.0.154,
+`thiserror` 2.0.21, `chrono` 0.4.45, `uuid` 1.29.3, `futures` 0.3.34,
+`async-trait` 0.1.92, `async-stream` 0.3.6, `tokio-stream` 0.1.19, `dashmap` 6.2.1
 
-Key dependencies: `tokio` 1 (full), `serde`/`serde_json`, `thiserror` 2, `chrono`, `uuid` 1.25, `futures`, `async-trait`, `tokio-stream`
+**Umbrella** (`crates/runstone`, crate `runstone`):
+- One dependency for users: re-exports the whole engine
+- `http` feature (on by default) re-exports the adapter as `runstone::http`
+- Owns the `runstone` binary, so `cargo install runstone` installs the server
+- Embedders that want the engine alone use `default-features = false`
 
-**HTTP Example** (`examples/http-server`):
-- Axum 0.7 server exposing the engine over HTTP using Clean Architecture
-- **bootstrap/** - Config loading & logging setup
-- **composition/** - Dependency graph construction  
-- **dto/** - Type-safe HTTP contracts
-- **handlers/** - Request handlers grouped by feature area (workflow, run, worker, admin, health, event, realtime)
-- **server.rs** - Pure router assembly
-- **Not required** — the core library can be embedded in-process without HTTP
+**HTTP adapter** (`crates/runstone-http`, crate `runstone-http`):
+- Axum 0.8 adapter exposing the engine over HTTP using Clean Architecture
+- **bootstrap/** — Config loading (`RUNSTONE_*`) & logging setup
+- **composition/** — Dependency graph construction
+- **dto/** — Type-safe HTTP contracts
+- **handlers/** — Request handlers grouped by feature area (workflow, run, worker, admin, health, event, realtime)
+- **server.rs** — Pure router assembly + `serve` helper
+- **Not required** — the engine can be embedded in-process without HTTP
 
-**TypeScript SDK** (`sdks/typescript`, package `@workflow-engine/client`):
-`zod` for schema validation, TypeScript 5.5+, ES2022/ESNext modules. No
+**TypeScript SDK** (`sdks/typescript`, package `@runstone/client`):
+`zod` for schema validation, TypeScript 7+, ES2022/ESNext modules. No
 runtime dependency beyond `zod` — `fetch` and `AbortController` used directly.
 
 ## Quick Start
 
 ### Prerequisites
 
-- Rust 1.75+ (edition 2021)
+- Rust 1.89+ (edition 2024, `rust-version` in the workspace manifest)
 - Bun (or Node.js) for the TypeScript SDK
 
 ### Run an embedded Rust demo (fastest path — no HTTP, no worker)
@@ -87,12 +97,16 @@ example below (flight booking, parallel steps, event fan-out, failure
 handlers, scheduling, realtime progress, drip campaigns, …) driving the
 engine directly in-process. See `examples/embedded/README.md`.
 
-### Run the HTTP example
+### Run the HTTP server
 
 ```bash
-cargo run -p http-server
-# workflow-engine listening on :8080
+# From a clone
+cargo run -p runstone
+# runstone listening on 0.0.0.0:8080
 # Registry starts empty — workflows register when workers connect
+
+# Or install it, exactly as users do
+cargo install runstone && runstone
 ```
 
 ```bash
@@ -119,72 +133,93 @@ bun run build   # compiles to dist/
 ## Repository Structure
 
 ```
-workflow-engine/
-├── Cargo.toml                    # workspace root + library package
-├── src/                          # Core workflow-engine library (Clean Architecture layers)
-│   ├── lib.rs                    # Public API exports
-│   ├── domain/                   # Pure business logic
-│   │   ├── mod.rs
-│   │   ├── workflow.rs           # Workflow trait, ErasedWorkflow
-│   │   ├── context.rs            # Context API (step, sleep, waitForEvent, publish)
-│   │   ├── event.rs              # Event trait
-│   │   ├── realtime.rs           # RealtimeContext (domain API wrapper)
-│   │   └── types/                # Domain value objects
-│   │       ├── mod.rs
-│   │       ├── ids.rs            # RunId
-│   │       ├── run.rs            # RunSnapshot, RunStatus, StepRecord, etc.
-│   │       ├── error.rs          # WorkflowError
-│   │       └── retry.rs          # RetryPolicy, WorkflowConfig, BackoffStrategy
-│   ├── ports/                    # Trait abstractions (DIP)
-│   │   ├── mod.rs
-│   │   └── traits.rs             # StateStore, Clock, EventPublisher, EventSubscriber,
-│   │                             # RealtimeBus, WorkflowInvoker
-│   ├── adapters/                 # Infrastructure implementations
-│   │   ├── mod.rs
-│   │   └── memory/               # Built-in memory adapters
-│   │       ├── mod.rs
-│   │       ├── state.rs          # MemoryStateStore
-│   │       ├── event_bus.rs      # MemoryEventBus
-│   │       ├── clock.rs          # RealClock, TestClock
-│   │       └── realtime.rs       # BroadcastRealtimeBus
-│   └── application/              # Use case orchestration
-│       ├── mod.rs
-│       ├── orchestrator.rs       # Orchestrator + test utilities
-│       ├── registry.rs           # Dynamic workflow registration
-│       ├── admin.rs              # AdminClient (pause/resume/drain)
-│       ├── remote.rs             # RemoteHub for worker coordination
-│       └── remote_workflow.rs    # RemoteWorkflow implementation
+runstone/                              # virtual workspace manifest
+├── Cargo.toml                         # members + workspace.package + pinned deps
+├── crates/
+│   ├── runstone-core/                 # Engine — publishable, no transport
+│   │   ├── Cargo.toml
+│   │   ├── README.md
+│   │   └── src/                       # Clean Architecture layers
+│   │       ├── lib.rs                 # Public API exports
+│   │       ├── domain/                # Pure business logic
+│   │       │   ├── mod.rs
+│   │       │   ├── workflow.rs        # Workflow trait, ErasedWorkflow
+│   │       │   ├── context.rs         # Context API (step, sleep, waitForEvent, publish)
+│   │       │   ├── event.rs           # Event trait
+│   │       │   ├── realtime.rs        # RealtimeContext (domain API wrapper)
+│   │       │   └── types/             # Domain value objects
+│   │       │       ├── mod.rs
+│   │       │       ├── ids.rs         # RunId
+│   │       │       ├── run.rs         # RunSnapshot, RunStatus, StepRecord, etc.
+│   │       │       ├── error.rs       # WorkflowError
+│   │       │       └── retry.rs       # RetryPolicy, WorkflowConfig, BackoffStrategy
+│   │       ├── ports/                 # Trait abstractions (DIP)
+│   │       │   ├── mod.rs
+│   │       │   └── traits.rs          # StateStore, Clock, EventPublisher, EventSubscriber,
+│   │       │                          # RealtimeBus, WorkflowInvoker
+│   │       ├── adapters/              # Infrastructure implementations
+│   │       │   ├── mod.rs
+│   │       │   └── memory/            # Built-in memory adapters
+│   │       │       ├── mod.rs
+│   │       │       ├── state.rs       # MemoryStateStore
+│   │       │       ├── event_bus.rs   # MemoryEventBus
+│   │       │       ├── clock.rs       # RealClock, TestClock
+│   │       │       └── realtime.rs    # BroadcastRealtimeBus
+│   │       └── application/           # Use case orchestration
+│   │           ├── mod.rs
+│   │           ├── orchestrator.rs    # Orchestrator + test utilities
+│   │           ├── registry.rs        # Dynamic workflow registration
+│   │           ├── admin.rs           # AdminClient (pause/resume/drain)
+│   │           ├── remote.rs          # RemoteHub for worker coordination
+│   │           └── remote_workflow.rs # RemoteWorkflow implementation
+│   ├── runstone/                      # Umbrella crate — what users depend on
+│   │   ├── Cargo.toml                 # default = ["http"]
+│   │   ├── README.md
+│   │   └── src/
+│   │       ├── lib.rs                 # `pub use runstone_core::*` + `runstone::http`
+│   │       └── bin/runstone.rs        # cargo install runstone → server binary
+│   └── runstone-http/                 # Publishable HTTP adapter (library only)
+│       ├── Cargo.toml
+│       ├── README.md
+│       └── src/
+│           ├── bootstrap/             # Configuration & logging initialization
+│           ├── composition/           # Dependency wiring
+│           ├── dto/                   # Data Transfer Objects (HTTP contracts)
+│           ├── handlers/              # HTTP request handlers (transport layer)
+│           ├── server.rs              # Router assembly + serve helper
+│           └── lib.rs                 # Public surface (router, build_app, Config)
 ├── examples/
-│   ├── http-server/              # HTTP API example (optional) — Clean Architecture
-│   │   ├── src/
-│   │   │   ├── bootstrap/        # Configuration & logging initialization
-│   │   │   ├── composition/      # Dependency wiring
-│   │   │   ├── dto/              # Data Transfer Objects (HTTP contracts)
-│   │   │   ├── handlers/         # HTTP request handlers (transport layer)
-│   │   │   ├── server.rs         # Router assembly
-│   │   │   └── main.rs           # Entry point
-│   └── embedded/                 # In-process Rust demos — one binary per TS example
-│       ├── README.md             # Run commands + TS↔Rust API mapping
-│       ├── src/lib.rs            # Shared workflows library + util helpers
-│       ├── src/workflows/        # invoice, flight, trip, summarize, datadog,
-│       │                         # reminder, task, csv, drip, eval, files
-│       └── src/bin/              # basic-invoice, flight-booking, parallel-booking,
-│                                 # event-driven, failure-handler, scheduled-reminder,
-│                                 # realtime-progress, csv-import, drip-campaign,
-│                                 # ai-eval, step-fetch, full-demo
-├── migrations/                   # Reserved for Postgres adapter (empty)
+│   └── embedded/                      # In-process Rust demos — one binary per TS example
+│       ├── README.md                  # Run commands + TS↔Rust API mapping
+│       ├── src/lib.rs                 # Shared workflows library + util helpers
+│       ├── src/workflows/             # invoice, flight, trip, summarize, datadog,
+│       │                              # reminder, task, csv, drip, eval, files
+│       └── src/bin/                   # basic-invoice, flight-booking, parallel-booking,
+│                                      # event-driven, failure-handler, scheduled-reminder,
+│                                      # realtime-progress, csv-import, drip-campaign,
+│                                      # ai-eval, step-fetch, full-demo
+├── migrations/                        # Reserved for Postgres adapter (empty)
 └── sdks/typescript/
     ├── src/
-    │   ├── workflow.ts           # defineWorkflow, defineEvent, Context interface
-    │   ├── client.ts             # createWorkflowClient
-    │   ├── worker.ts             # createWorker (register, lease, checkpoint, complete)
-    │   ├── wire.ts               # JSON types matching Rust API
-    │   └── errors.ts             # WorkflowClientError, NonRetryableError
-    └── examples/                 # basic-invoice, flight-booking, parallel-booking,
-                                  # event-driven, failure-handler, scheduled-reminder,
-                                  # realtime-progress, csv-import, drip-campaign,
-                                  # ai-eval, step-fetch, full-demo (+ README.md)
+    │   ├── workflow.ts                # defineWorkflow, defineEvent, Context interface
+    │   ├── client.ts                  # createWorkflowClient
+    │   ├── worker.ts                  # createWorker (register, lease, checkpoint, complete)
+    │   ├── wire.ts                    # JSON types matching Rust API
+    │   └── errors.ts                  # WorkflowClientError, NonRetryableError
+    └── examples/                      # basic-invoice, flight-booking, parallel-booking,
+                                       # event-driven, failure-handler, scheduled-reminder,
+                                       # realtime-progress, csv-import, drip-campaign,
+                                       # ai-eval, step-fetch, full-demo (+ README.md)
 ```
+
+**Dependency direction** — nothing points back inward:
+
+```
+runstone  (umbrella: re-exports core, `http` feature → adapter)
+  └── runstone-http  (inbound adapter: axum + server binary pieces)
+        └── runstone-core  (domain ← ports ← adapters/application)
+```
+
 
 ## How It Works
 
@@ -219,7 +254,7 @@ Workers written in any language can participate — as long as they implement th
 The engine can run entirely in-process — no HTTP server needed:
 
 ```rust
-use workflow_engine::{
+use runstone::{
     Context, Workflow, WorkflowError, Registry, Orchestrator,
     BroadcastRealtimeBus,
     memory::{MemoryStateStore, MemoryEventBus},
@@ -277,7 +312,7 @@ let run_id = orchestrator
 Enable the `testing` feature, then:
 
 ```rust
-use workflow_engine::test_client;
+use runstone::test_client;
 
 #[tokio::test]
 async fn order_is_fulfilled() {
@@ -303,7 +338,7 @@ The Rust server starts empty. Workers register their workflows on connect — no
 Rust code needed to add new workflows:
 
 ```typescript
-import { createWorkflowClient, createWorker, defineWorkflow } from "@workflow-engine/client";
+import { createWorkflowClient, createWorker, defineWorkflow } from "@runstone/client";
 import { z } from "zod";
 
 const paymentReceived = defineEvent(
@@ -390,34 +425,36 @@ cargo run -p embedded-examples --bin flight-booking
 
 ## API Endpoints
 
-All routes are assembled in `examples/http-server/src/server.rs`:
+All routes are assembled in `crates/runstone-http/src/server.rs`:
 
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/trigger/:workflow` | Trigger a run (`idempotency_key` optional in body; concurrent same-key calls share one canonical run) |
 | POST | `/schedule/:workflow` | Trigger at a future `at` timestamp (pause/drain enforced at fire time) |
-| POST | `/publish/:event` | Publish an event (`correlation_id` optional); response reports per-subscriber `triggered[]` / `failed[]` deliveries |
-| GET | `/runs` | List runs (`?workflow=&limit=`) |
+| POST | `/publish/*event` | Publish an event (`correlation_id` optional); response reports per-subscriber `triggered[]` / `failed[]` deliveries |
+| GET | `/runs` | List runs (`?workflow=&status=&since=&event_id=&limit=`; unknown `status` is a 400) |
 | GET | `/runs/:id` | Run status + output/error |
 | GET | `/runs/:id/history` | Step-by-step execution trace |
 | POST | `/runs/:id/steps` | Checkpoint a step result from a remote worker |
 | POST | `/runs/:id/cancel` | Abort a running run |
-| POST | `/runs/:id/retry` | Re-run from the last checkpointed step |
-| GET | `/health` | Engine status + registered workflow names |
+| POST | `/runs/:id/retry` | Re-run from the last checkpointed step (single-winner CAS) |
+| GET | `/health` | Engine status + registered workflow names (`503 draining` after drain) |
 | GET | `/metrics` | Run counts by status |
 | POST | `/internal/workers` | Register worker + announce workflow names |
 | DELETE | `/internal/workers/:id` | Unregister worker on graceful shutdown |
 | GET | `/internal/lease/:workflow` | Long-poll for the next pending remote-workflow run |
 | POST | `/internal/complete/:run_id` | Post a remote worker's result back |
-| GET | `/internal/events/:name` | Long-poll for a correlated event (`?correlation_id=&timeout_ms=`) |
+| POST | `/internal/fetch/:run_id` | Checkpointed outbound HTTP for `ctx.fetch` |
+| GET | `/internal/events/*name` | Long-poll for a correlated event (`?correlation_id=&timeout_ms=`) |
 
-**Routing**: See `examples/http-server/src/server.rs` for router assembly. Handlers organized by feature area in `src/handlers/` (workflow, run, worker, admin, health, event, realtime).
+**Routing**: See `crates/runstone-http/src/server.rs` for router assembly. Handlers organized by feature area in `crates/runstone-http/src/handlers/` (workflow, run, worker, admin, health, event, realtime).
 
 ## Testing
 
 ```bash
 cargo test --lib          # Run library tests with TestClock
-cargo test --workspace    # Run all tests including http-server + embedded examples
+cargo test --workspace    # Run all tests including runstone-http + embedded examples
+cd sdks/typescript && bun run build && bun run test   # Worker lifecycle tests
 ```
 
 Tests use `TestClock` for instant virtual time progression. A simulated 3600-second
@@ -428,10 +465,10 @@ Downstream crates get the same harness by enabling the `testing` cargo feature:
 
 ```toml
 [dev-dependencies]
-workflow-engine = { path = "..", features = ["testing"] }
+runstone = { path = "..", features = ["testing"] }
 ```
 
-This exposes `workflow_engine::{test_client, TestEngine, TestClock}` for your own
+This exposes `runstone::{test_client, TestEngine, TestClock}` for your own
 workflow tests.
 
 ## Current Limitations

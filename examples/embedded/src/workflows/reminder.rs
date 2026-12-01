@@ -1,8 +1,8 @@
 //! Equivalent of `scheduled-reminder/send-reminder.workflow.ts`.
 
 use futures::future::BoxFuture;
+use runstone::{Context, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, Workflow, WorkflowError};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ReminderUser {
@@ -26,7 +26,11 @@ fn send_email(to: &str, subject: &str, body: &str) -> EmailResult {
     println!("[EMAIL] Subject: {subject}");
     println!("[EMAIL] Body: {body}");
     EmailResult {
-        id: format!("email_{}_{}", crate::util::now_millis(), crate::util::rand_suffix(9)),
+        id: format!(
+            "email_{}_{}",
+            crate::util::now_millis(),
+            crate::util::rand_suffix(9)
+        ),
         status: "sent".into(),
     }
 }
@@ -52,7 +56,11 @@ impl Workflow for SendReminder {
             let message = input.message.clone();
             let result: EmailResult = ctx
                 .step("send-email", move || async move {
-                    Ok(send_email(&email, "Reminder for your upcoming event", &message))
+                    Ok(send_email(
+                        &email,
+                        "Reminder for your upcoming event",
+                        &message,
+                    ))
                 })
                 .await?;
 

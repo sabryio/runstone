@@ -3,8 +3,8 @@
 //! Inngest's `inngest/function.failed`) and forwards failures to Datadog.
 
 use futures::future::BoxFuture;
+use runstone::{Context, RunFailedPayload, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, RunFailedPayload, Workflow, WorkflowError};
 
 fn create_datadog_event(title: &str, text: &str, tags: &[String]) -> serde_json::Value {
     println!("[datadog] createEvent — {title}");
@@ -68,14 +68,12 @@ impl Workflow for FlakyImporter {
     type Input = FlakyImportInput;
     type Output = serde_json::Value;
 
-    fn config(&self) -> workflow_engine::WorkflowConfig {
+    fn config(&self) -> runstone::WorkflowConfig {
         // Fail fast for demo purposes (the TS version exhausts quickly too).
-        workflow_engine::WorkflowConfig {
-            retry: workflow_engine::RetryPolicy {
+        runstone::WorkflowConfig {
+            retry: runstone::RetryPolicy {
                 max_attempts: 2,
-                backoff: workflow_engine::BackoffStrategy::Fixed(std::time::Duration::from_millis(
-                    100,
-                )),
+                backoff: runstone::BackoffStrategy::Fixed(std::time::Duration::from_millis(100)),
                 ..Default::default()
             },
             ..Default::default()

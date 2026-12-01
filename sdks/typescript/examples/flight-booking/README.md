@@ -41,7 +41,7 @@ const result = await ctx.step("process-payment", async () => {
 
 ```bash
 # Terminal 1: Start the Rust engine
-cargo run -p http-server
+cargo run -p runstone-http
 
 # Terminal 2: Run the flight booking demo
 bun examples/flight-booking/index.ts

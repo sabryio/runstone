@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use embedded_examples::util;
 use embedded_examples::workflows::flight::BookFlight;
-use workflow_engine::Registry;
+use runstone::Registry;
 
 #[tokio::main]
 async fn main() {
@@ -37,7 +37,7 @@ async fn main() {
     println!("→ Waiting for workflow to complete...");
     let snap = util::wait_for_run(&orch, run_id, Duration::from_secs(30)).await;
     let out: serde_json::Value = match snap.status {
-        workflow_engine::RunStatus::Completed { output } => output,
+        runstone::RunStatus::Completed { output } => output,
         other => panic!("expected Completed, got {}", other.label()),
     };
     println!("✓ Booking complete!\n");

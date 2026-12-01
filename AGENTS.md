@@ -1,103 +1,128 @@
-# Workflow Engine
+# Runstone
 
-A durable workflow engine with a Rust core and network API. Combines event-driven fan-out with direct invocation as one unified surface.
+Runstone is a durable workflow engine with a Rust core and network API. Combines event-driven fan-out with direct invocation as one unified surface.
 
 ## Architecture
 
 Clean Architecture with explicit layer boundaries:
 
 ```
-workflow-engine/
-├── src/                          # Core library (Clean Architecture layers)
-│   ├── domain/                   # Pure business logic (no dependencies on other layers)
-│   │   ├── workflow.rs           # Workflow trait, ErasedWorkflow
-│   │   ├── context.rs            # Context API
-│   │   ├── event.rs              # Event trait
-│   │   ├── realtime.rs           # RealtimeContext (domain API wrapper)
-│   │   └── types/                # Domain value objects
-│   │       ├── ids.rs            # RunId
-│   │       ├── run.rs            # RunSnapshot, RunStatus, StepRecord
-│   │       ├── error.rs          # WorkflowError
-│   │       └── retry.rs          # RetryPolicy, WorkflowConfig
-│   ├── ports/                    # Trait abstractions (dependency inversion)
-│   │   └── traits.rs             # StateStore, Clock, EventPublisher, EventSubscriber,
-│   │                             # RealtimeBus, WorkflowInvoker
-│   ├── adapters/                 # Infrastructure implementations
-│   │   └── memory/               # Built-in memory adapters
-│   │       ├── state.rs          # MemoryStateStore
-│   │       ├── event_bus.rs      # MemoryEventBus
-│   │       ├── clock.rs          # RealClock, TestClock
-│   │       └── realtime.rs       # BroadcastRealtimeBus
-│   └── application/              # Use case orchestration
-│       ├── orchestrator.rs       # Orchestrator + test utilities
-│       ├── registry.rs           # Workflow registration
-│       ├── admin.rs              # AdminClient
-│       ├── remote.rs             # RemoteHub
-│       └── remote_workflow.rs    # RemoteWorkflow
-└── examples/
-    └── http-server/              # HTTP API example (optional) — Clean Architecture
-        ├── src/
-        │   ├── bootstrap/        # Configuration & logging initialization
-        │   │   ├── config.rs     # Config struct (host, port, log_level)
-        │   │   ├── env.rs        # Environment defaults
-        │   │   └── logging.rs    # Tracing subscriber setup
-        │   ├── composition/      # Dependency wiring
-        │   │   ├── app_state.rs  # AppState + FromRef impls
-        │   │   └── builder.rs    # Dependency graph construction
-        │   ├── dto/              # Data Transfer Objects (HTTP contracts)
-        │   │   ├── error.rs      # ApiError, ApiWrap, error responses
-        │   │   ├── workflow.rs   # Trigger/Schedule/Publish DTOs
-        │   │   ├── run.rs        # Run management DTOs
-        │   │   ├── worker.rs     # Worker registration DTOs
-        │   │   ├── admin.rs      # Admin operation DTOs
-        │   │   └── realtime.rs   # Realtime/SSE DTOs
-        │   ├── handlers/         # HTTP request handlers (transport layer)
-        │   │   ├── workflow.rs   # trigger, schedule, publish
-        │   │   ├── run.rs        # get_run, list_runs, history, write_step, cancel, retry
-        │   │   ├── worker.rs     # register_worker, unregister_worker, lease, complete
-        │   │   ├── admin.rs      # pause, resume, drain, dead_letters
-        │   │   ├── health.rs     # health, metrics
-        │   │   ├── event.rs      # wait_event (long-poll)
-        │   │   └── realtime.rs   # subscribe_channel, realtime_publish
-        │   ├── server.rs         # Router assembly (pure function: AppState → Router)
-        │   └── main.rs           # Entry point (bootstrap → composition → server → TCP)
+runstone/                              # workspace root (virtual manifest)
+├── crates/
+│   ├── runstone-core/                 # Engine — publishable, transport-free
+│   │   └── src/                       # Clean Architecture layers
+│   │       ├── domain/                # Pure business logic (no dependencies on other layers)
+│   │       │   ├── workflow.rs        # Workflow trait, ErasedWorkflow
+│   │       │   ├── context.rs         # Context API
+│   │       │   ├── event.rs           # Event trait
+│   │       │   ├── realtime.rs        # RealtimeContext (domain API wrapper)
+│   │       │   └── types/             # Domain value objects
+│   │       │       ├── ids.rs         # RunId
+│   │       │       ├── run.rs         # RunSnapshot, RunStatus, StepRecord
+│   │       │       ├── error.rs       # WorkflowError
+│   │       │       └── retry.rs       # RetryPolicy, WorkflowConfig
+│   │       ├── ports/                 # Trait abstractions (dependency inversion)
+│   │       │   └── traits.rs          # StateStore, Clock, EventPublisher, EventSubscriber,
+│   │       │                          # RealtimeBus, WorkflowInvoker
+│   │       ├── adapters/              # Infrastructure implementations
+│   │       │   └── memory/            # Built-in memory adapters
+│   │       │       ├── state.rs       # MemoryStateStore
+│   │       │       ├── event_bus.rs   # MemoryEventBus
+│   │       │       ├── clock.rs       # RealClock, TestClock
+│   │       │       └── realtime.rs    # BroadcastRealtimeBus
+│   │       └── application/           # Use case orchestration
+│   │           ├── orchestrator.rs    # Orchestrator + test utilities
+│   │           ├── registry.rs        # Workflow registration
+│   │           ├── admin.rs           # AdminClient
+│   │           ├── remote.rs          # RemoteHub
+│   │           └── remote_workflow.rs # RemoteWorkflow
+│   ├── runstone/                      # Umbrella crate — what users depend on
+│   │   └── src/
+│   │       ├── lib.rs                 # Re-exports core; `http` feature adds the adapter
+│   │       └── bin/runstone.rs        # `cargo install runstone` → server binary
+│   └── runstone-http/                 # HTTP adapter (publishable, lib only)
+│       └── src/
+│           ├── bootstrap/             # Configuration & logging initialization
+│           │   ├── config.rs          # Config struct (host, port, log_level)
+│           │   ├── env.rs             # Environment parsing (RUNSTONE_*, PORT/HOST)
+│           │   └── logging.rs         # Tracing subscriber setup
+│           ├── composition/           # Dependency wiring
+│           │   ├── app_state.rs       # AppState + FromRef impls
+│           │   └── builder.rs         # Dependency graph construction
+│           ├── dto/                   # Data Transfer Objects (HTTP contracts)
+│           │   ├── error.rs           # ApiError, ApiWrap, error responses
+│           │   ├── workflow.rs        # Trigger/Schedule/Publish DTOs
+│           │   ├── run.rs             # Run management DTOs
+│           │   ├── worker.rs          # Worker registration DTOs
+│           │   ├── admin.rs           # Admin operation DTOs
+│           │   └── realtime.rs        # Realtime/SSE DTOs
+│           ├── handlers/              # HTTP request handlers (transport layer)
+│           │   ├── workflow.rs        # trigger, schedule, publish
+│           │   ├── run.rs             # get_run, list_runs, history, write_step, cancel, retry
+│           │   ├── worker.rs          # register_worker, unregister_worker, lease, complete, fetch
+│           │   ├── admin.rs           # pause, resume, drain, dead_letters
+│           │   ├── health.rs          # health, metrics
+│           │   ├── event.rs           # wait_event (long-poll)
+│           │   └── realtime.rs        # subscribe_channel, realtime_publish
+│           ├── server.rs              # Router assembly + serve helper
+│           └── lib.rs                 # Public surface (router, build_app, config)
+└── examples/embedded/                 # In-process Rust examples (library embedding)
 ```
 
-**Key Point**: The core `workflow-engine` library has NO HTTP dependencies. HTTP is just one example of how to expose the engine. You can embed the orchestrator directly in your application, or build adapters for CLI, gRPC, message queues, Lambda, etc.
+**Crate graph** (nothing points back inward):
+
+```
+runstone            umbrella: re-exports core, `http` feature → runstone-http
+  └── runstone-http HTTP adapter — depends on runstone-core, never on `runstone`
+        └── runstone-core  engine: domain ← ports ← adapters/application
+```
+
+The umbrella never appears in the adapter's dependencies: that direction would
+be a cycle. `examples/embedded` consumes `runstone` with
+`default-features = false` so it stays engine-only.
+
+**Key Point**: `runstone-core` has NO HTTP dependencies. HTTP is just one way to expose the engine. You can embed the orchestrator directly, or build adapters for CLI, gRPC, message queues, Lambda, etc.
 
 **Dependency flow**: domain ← ports ← adapters/application. Domain has zero dependencies on infrastructure or orchestration.
 
 ### Project Structure
 
-Single library crate with Clean Architecture layers:
+Three publishable crates in a virtual workspace:
 
-- **src/domain/** - Pure business logic: Workflow trait, Context API, domain types (RunId, WorkflowError, etc.)
-- **src/ports/** - Trait abstractions for dependency inversion (StateStore, Clock, EventPublisher, etc.)
-- **src/adapters/** - Infrastructure implementations (memory/, future: postgres/)
-- **src/application/** - Use case orchestration (Orchestrator, Registry, AdminClient, RemoteHub)
-- **examples/http-server/** - HTTP server exposing the engine using Clean Architecture:
+- **crates/runstone-core/** - The engine. Clean Architecture layers:
+  - **src/domain/** - Pure business logic: Workflow trait, Context API, domain types (RunId, WorkflowError, etc.)
+  - **src/ports/** - Trait abstractions for dependency inversion (StateStore, Clock, EventPublisher, etc.)
+  - **src/adapters/** - Infrastructure implementations (memory/, future: postgres/)
+  - **src/application/** - Use case orchestration (Orchestrator, Registry, AdminClient, RemoteHub)
+  - **tests/** - Inline in `src/application/orchestrator.rs` under `#[cfg(test)] pub mod test`
+  - Feature `testing` exposes `test_client`, `TestEngine`, `TestClock`
+- **crates/runstone/** - Umbrella crate users depend on: re-exports `runstone_core::*`,
+  `http` feature re-exports the adapter as `runstone::http`, and `src/bin/runstone.rs`
+  is the server binary (`cargo install runstone`). `http` is in `default` features
+  so the install works with no flags; embedders use `default-features = false`.
+- **crates/runstone-http/** - HTTP adapter, library only (Clean Architecture):
   - **bootstrap/** - Configuration loading, logging setup, environment parsing
   - **composition/** - Dependency wiring (orchestrator, registry, hub, buses)
   - **dto/** - HTTP request/response types (API contracts)
   - **handlers/** - HTTP request handlers grouped by feature area
-  - **server.rs** - Pure router assembly function
-  - **main.rs** - Entry point orchestrating bootstrap → composition → server → TCP
-- **tests/** - Inline in `src/application/orchestrator.rs` under `#[cfg(test)] pub mod test`
+  - **server.rs** - Pure router assembly function + `serve` helper
+  - **lib.rs** - Public surface: `router`, `build_app`, `Config`, `serve`, `load_config`
+  - Depends on `runstone-core` only — never on the `runstone` umbrella (that is a cycle)
 
-**TypeScript SDK** at `sdks/typescript/` - Client + worker runtime, package name `@workflow-engine/client`
+**TypeScript SDK** at `sdks/typescript/` - Client + worker runtime, package name `@runstone/client`
 
 ## Setup
 
 ### Prerequisites
 
-- Rust 1.75+ (edition 2021)
+- Rust 1.89+ (edition 2024, `rust-version` in the workspace manifest)
 - Bun for TypeScript SDK
 
 ### First Time Setup
 
 ```bash
-# Build the core library
-cargo build
+# Build the whole workspace (core + umbrella + adapter + examples)
+cargo build --workspace
 
 # Build TypeScript SDK
 cd sdks/typescript
@@ -107,40 +132,45 @@ bun run build
 
 ## Development Commands
 
-### Core Library
+### Engine core (`runstone-core`)
 
 ```bash
-# Build library
-cargo build
+# Build the core crate on its own
+cargo build -p runstone-core
 
 # Run library tests (uses TestClock, no HTTP needed)
-cargo test --lib
-
-# Run integration tests
-cargo test
+cargo test -p runstone-core --lib
 
 # Check for compile errors
-cargo check
+cargo check --workspace
 
 # Format code
 cargo fmt --all
 
 # Run clippy
-cargo clippy --workspace
+cargo clippy --workspace --all-targets
 ```
 
-### HTTP Example Server
+### HTTP Server
 
 ```bash
-# Run the HTTP example (from workspace root)
-cargo run -p http-server
-# Listens on http://localhost:8080
+# Run the server from source (umbrella crate owns the binary)
+cargo run -p runstone
+# Listens on http://localhost:8080 (override with RUNSTONE_HOST/PORT)
 
 # Check health endpoint
 curl http://localhost:8080/health
 
-# Build the example
-cargo build --bin http-server
+# Build the binary
+cargo build -p runstone --bin runstone
+
+# Install it the way users will
+cargo install --path crates/runstone
+
+# Publish, in dependency order (each crate resolves the previous one by version)
+cargo publish -p runstone-core
+cargo publish -p runstone-http
+cargo publish -p runstone
 ```
 
 ### TypeScript SDK
@@ -154,8 +184,11 @@ bun install
 # Build (compiles to dist/)
 bun run build
 
-# Run tests
-bun test
+# Run tests (builds to dist/ first; Node test runner)
+bun run test
+
+# Typecheck the SDK plus the examples/ folder (no emit)
+bun run typecheck
 
 # Run full worker+client example
 bun examples/worker-demo.ts
@@ -169,14 +202,16 @@ bun examples/trigger.ts
 ### Rust Tests
 
 - **Unit tests**: Inline with implementation (`#[cfg(test)] mod tests { }`)
-- **Integration tests**: Inline in `src/orchestrator.rs` under `#[cfg(test)] pub mod test`
-- **Test harness**: `orchestrator::test::test_client()` for in-process testing with virtual clock
+- **Integration tests**: Inline in `crates/runstone-core/src/application/orchestrator.rs` under `#[cfg(test)] pub mod test`
+- **HTTP tests**: Inline in `crates/runstone-http/src/` (router smoke tests via `tower::ServiceExt`)
+- **Test harness**: `test_client()` for in-process testing with virtual clock
+  (`runstone::test_client` from outside, via `features = ["testing"]`)
 - All tests must pass before merging: `cargo test --workspace`
 
 ### Key Test Utilities
 
 ```rust
-use workflow_engine::application::orchestrator::test::test_client;
+use runstone::{test_client, TestEngine}; // needs `features = ["testing"]`
 
 let (orchestrator, test_engine) = test_client(registry);
 test_engine.advance_time(Duration::from_secs(3600)); // instant fast-forward
@@ -186,22 +221,24 @@ test_engine.mock_step(run_id, "step-name", value).await;
 
 ### TypeScript Tests
 
-- Run with `bun test` from `sdks/typescript/`
-- Tests compile to `dist/*.test.js` and run with Bun's test runner
+- Run with `bun run test` from `sdks/typescript/` (builds first, then
+  `node --test "dist/**/*.test.js"`)
+- Tests are `*.test.ts` under `src/`, compiled to `dist/` and discovered recursively
+- Worker lifecycle tests drive a fake `fetch` — no running server needed
 
 ## Code Conventions
 
 ### Rust
 
-- **Edition**: 2021
+- **Edition**: 2024 (set once as `edition.workspace = true`; requires Rust 1.89+)
 - **Style**: `cargo fmt` (rustfmt defaults)
 - **Linting**: `cargo clippy --workspace`
 - **Error handling**: Use `thiserror` for domain errors, `WorkflowError` for workflow failures
 - **Async**: `tokio` with `async-trait` for trait methods returning futures
 - **Serialization**: `serde` with `derive` feature
-- **Dependencies**: Defined in workspace `Cargo.toml`, pinned versions:
-  - `uuid = "=1.10.0"` (exact version)
-  - `getrandom = "=0.2.15"` (exact version)
+- **Dependencies**: Declared once in `[workspace.dependencies]`; member crates
+  inherit with `foo.workspace = true`. Pinned to current stable releases
+  (see the root `Cargo.toml`); no exact `=` pins remain — `getrandom` is gone.
 
 ### TypeScript
 
@@ -219,7 +256,7 @@ test_engine.mock_step(run_id, "step-name", value).await;
 Define workflows in TypeScript with real handlers. No Rust code needed:
 
 ```typescript
-import { defineWorkflow, createWorker } from "@workflow-engine/client";
+import { defineWorkflow, createWorker } from "@runstone/client";
 import { z } from "zod";
 
 const myWorkflow = defineWorkflow({
@@ -244,7 +281,7 @@ await worker.start();
 For embedding the engine directly in a Rust application without HTTP:
 
 ```rust
-use workflow_engine::{Context, Workflow, WorkflowError};
+use runstone::{Context, Workflow, WorkflowError};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
@@ -276,7 +313,7 @@ impl Workflow for MyWorkflow {
 
 ## API Surface
 
-All HTTP routes defined in `examples/http-server/src/server.rs` (router assembly) with handlers in `src/handlers/` (grouped by feature area).
+All HTTP routes defined in `crates/runstone-http/src/server.rs` (router assembly) with handlers in `crates/runstone-http/src/handlers/` (grouped by feature area).
 
 ### Workflow Execution
 
@@ -318,7 +355,7 @@ All HTTP routes defined in `examples/http-server/src/server.rs` (router assembly
 
 ### Using the Engine Without HTTP
 
-Depend on the `workflow-engine` crate directly, register Rust workflows, and call the orchestrator in-process:
+Depend on the `runstone` crate directly, register Rust workflows, and call the orchestrator in-process:
 
 ```rust
 let mut registry = Registry::new();
@@ -332,15 +369,15 @@ let run_id = orchestrator.trigger("my_workflow", input).await?;
 let snapshot = orchestrator.get_run(run_id).await?;
 ```
 
-See inline tests in `src/application/orchestrator.rs` for working examples.
+See inline tests in `crates/runstone-core/src/application/orchestrator.rs` for working examples.
 
 ### Building Alternative Protocol Adapters
 
-The HTTP layer in `examples/http-server/` is one way to expose the engine. To build others:
+The HTTP layer in `crates/runstone-http/` is one way to expose the engine. To build others:
 
-1. Create `examples/my-adapter/` (gRPC, CLI, Kafka consumer, etc.)
+1. Create `crates/my-adapter/` (gRPC, CLI, Kafka consumer, etc.)
 2. Add to `workspace.members` in root `Cargo.toml`
-3. Add `workflow-engine = { path = "../.." }` as dependency
+3. Add `runstone = { version = "0.1.0", path = "../.." }` as dependency
 4. Create a `Registry`, wire up adapters, start an `Orchestrator`
 
 ### Adding a New Workflow
@@ -396,9 +433,9 @@ To remove a workflow: remove it from the `workflows` array and redeploy the work
 **Critical**: Core library modules should maintain zero HTTP dependencies. Changes to core types must not introduce:
 - Network I/O (`reqwest`, `hyper`)
 - File system I/O (beyond `std::fs` in tests)
-- HTTP-specific types (keep HTTP concerns in `examples/http-server/`)
+- HTTP-specific types (keep HTTP concerns in `crates/runstone-http/`)
 
-Only depend on trait abstractions defined in `src/ports/traits.rs`.
+Only depend on trait abstractions defined in `crates/runstone-core/src/ports/traits.rs`.
 
 **Layer constraints**:
 - **domain/** - No dependencies on ports, adapters, or application
@@ -410,19 +447,19 @@ Only depend on trait abstractions defined in `src/ports/traits.rs`.
 
 **Storage or Event Bus Adapter:**
 
-1. Add module under `src/adapters/` (e.g., `src/adapters/postgres/`)
-2. Implement required traits from `src/ports/traits.rs` (`StateStore`, `EventPublisher`, `EventSubscriber`, etc.)
-3. Export from `src/adapters/mod.rs`
-4. Re-export from `src/lib.rs` if you want it available as part of the public API
-5. Wire up in your composition root (e.g., `examples/http-server/src/main.rs` for HTTP, or your own entry point)
+1. Add module under `crates/runstone-core/src/adapters/` (e.g., `.../adapters/postgres/`)
+2. Implement required traits from `crates/runstone-core/src/ports/traits.rs` (`StateStore`, `EventPublisher`, `EventSubscriber`, etc.)
+3. Export from `crates/runstone-core/src/adapters/mod.rs`
+4. Re-export from `crates/runstone-core/src/lib.rs`, and from `crates/runstone/src/lib.rs` if you want it on the umbrella surface
+5. Wire up in your composition root (e.g., `crates/runstone-http/src/composition/builder.rs` for HTTP, or your own entry point)
 
 **Alternative Protocol Adapter (replacing HTTP):**
 
-1. Create new example: `examples/my-adapter/` (e.g., `grpc-server`, `cli`, `kafka-consumer`)
+1. Create new crate: `crates/my-adapter/` (e.g., `grpc-server`, `cli`, `kafka-consumer`)
 2. Add to workspace members in root `Cargo.toml`
-3. Depend on `workflow-engine` library
+3. Depend on `runstone` library
 4. Implement your protocol layer (gRPC, CLI commands, message queue consumer, etc.)
-5. `examples/http-server` is just one example - you don't need to modify it
+5. `crates/runstone-http` is just one example - you don't need to modify it
 6. The HTTP server follows Clean Architecture (bootstrap/composition/dto/handlers/server) — you can follow the same pattern or design differently
 
 ## Common Gotchas
@@ -457,13 +494,14 @@ Only depend on trait abstractions defined in `src/ports/traits.rs`.
 
 **Status**: Known limitation, worker cancellation signal not implemented yet.
 
-### 4. Exact UUID Version Pinning
+### 4. Dependency Versioning
 
-**Context**: `uuid = "=1.10.0"` is pinned to exact version in workspace dependencies.
+**Context**: every dependency lives in `[workspace.dependencies]` at the root and
+is inherited by the member crates, so all three crates resolve the same versions.
 
-**Reason**: Avoid breaking changes in UUID generation between patch versions.
-
-**Action**: Do not change this pin without testing all workflow ID generation.
+**Action**: bump versions in the root `Cargo.toml` only, never per-crate. No
+exact `=` pins are used; `Cargo.lock` (committed, because the workspace ships a
+binary) is what makes builds reproducible.
 
 ### 5. ctx.waitForEvent Ordering Constraint
 
@@ -486,33 +524,38 @@ const paid = await ctx.waitForEvent(paymentReceived, { correlationId: invoiceId 
 
 ### Rust Workspace Dependencies
 
-All versions managed in root `Cargo.toml` `[workspace.dependencies]`:
+All versions managed in root `Cargo.toml` `[workspace.dependencies]`, at the
+current stable release of each crate:
 
-- `tokio = "1"` (full features)
-- `axum = "0.7"`
-- `serde = "1"` (derive)
-- `serde_json = "1"`
-- `async-trait = "0.1"`
-- `thiserror = "1"`
-- `uuid = "=1.10.0"` (exact, v4 + serde)
-- `chrono = "0.4"` (serde)
-- `futures = "0.3"`
-- `tracing = "0.1"`
-- `tracing-subscriber = "0.3"`
-- `getrandom = "=0.2.15"` (exact)
+- `tokio = "1.54.1"` (full features)
+- `axum = "0.8.9"`
+- `serde = "1.0.229"` (derive)
+- `serde_json = "1.0.154"`
+- `async-trait = "0.1.92"`
+- `thiserror = "2.0.21"`
+- `uuid = "1.29.3"` (v4 + serde)
+- `chrono = "0.4.45"` (serde)
+- `futures = "0.3.34"`
+- `async-stream = "0.3.6"`
+- `tokio-stream = "0.1.19"` (sync)
+- `dashmap = "6.2.1"`
+- `tracing = "0.1.44"`
+- `tracing-subscriber = "0.3.23"` (env-filter)
+- `reqwest = "0.13.5"` (json; used by the adapter's fetch handler)
+- `tower = "0.5.3"` (util; dev/test only)
 
 ### TypeScript Dependencies
 
 In `sdks/typescript/package.json`:
 
-- **Runtime**: `zod ^4.4.3` (only runtime dependency)
-- **Dev**: `typescript ^7.0.2`, `@types/node ^26.1.2`
+- **Runtime**: `zod ^4.6.7` (only runtime dependency)
+- **Dev**: `typescript ^7.0.2`, `@types/node ^26.6.11`
 
 ## Security Considerations
 
-**For HTTP deployments** (using `examples/http-server`):
+**For HTTP deployments** (using `runstone-http`):
 
-- **No authentication**: API and worker registration endpoints are unauthenticated. Add auth middleware in `examples/http-server/src/server.rs` before deploying publicly.
+- **No authentication**: API and worker registration endpoints are unauthenticated. Add auth middleware in `crates/runstone-http/src/server.rs` before deploying publicly.
 - **No authorization**: Any client can trigger any workflow. Any process can register as a worker.
 - **No input validation beyond type safety**: Workflows receive any JSON matching the input schema. Add business-level validation in handlers.
 - **Long-poll lease duration**: Default 30s. Workers must complete within this window or the run times out.
@@ -534,9 +577,9 @@ Security is application-specific - the engine itself just orchestrates workflows
 ### Enable Trace Logging
 
 ```bash
-RUST_LOG=debug cargo run -p http-server
+RUST_LOG=debug cargo run -p runstone
 # or
-RUST_LOG=trace cargo run -p http-server
+RUST_LOG=trace cargo run -p runstone
 ```
 
 ### Inspect Run History
@@ -568,13 +611,23 @@ Proves time-dependent behavior (sleeps, timeouts) without waiting.
 
 Before merging:
 
-1. `cargo test --workspace` passes
-2. `cargo clippy --workspace` has no warnings
+1. `cargo test --workspace` passes (core + adapter + doctests)
+2. `cargo clippy --workspace --all-targets` has no warnings
 3. `cargo fmt --all --check` passes
-4. `cd sdks/typescript && bun test` passes
+4. `cd sdks/typescript && bun run test` passes
 5. Integration test with running server + TS worker succeeds
 6. No new dependencies added without justification
 7. Public API changes documented in relevant files
+8. Feature matrix still builds: `cargo check -p runstone --no-default-features`,
+   `--no-default-features --features testing`, and default
+
+Before publishing, in this order (each crate resolves the previous by version):
+
+1. `cargo publish -p runstone-core`
+2. `cargo publish -p runstone-http`
+3. `cargo publish -p runstone`
+
+Then tag and verify `cargo install runstone` installs the `runstone` binary.
 
 ## Future Work (Not Implemented Yet)
 

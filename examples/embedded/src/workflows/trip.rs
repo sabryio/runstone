@@ -6,8 +6,8 @@
 //! share) because the three checkpointed steps execute simultaneously.
 
 use futures::future::BoxFuture;
+use runstone::{Context, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, Workflow, WorkflowError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlightBooking {

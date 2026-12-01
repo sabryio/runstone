@@ -1,18 +1,25 @@
 {
-  "name": "@workflow-engine/client",
+  "name": "@runstone/client",
   "version": "0.1.0",
+  "description": "Client and worker runtime for Runstone, a durable workflow server",
+  "license": "MIT OR Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "test": "node --test dist/*.test.js"
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.examples.json",
+    "test": "node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "typescript": "^7.0.2",
-    "@types/node": "^26.1.2"
+    "@types/node": "^26.6.11"
   }
 }

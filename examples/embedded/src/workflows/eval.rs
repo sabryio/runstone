@@ -3,8 +3,8 @@
 //! `ctx.call` sequentially or in parallel.
 
 use futures::future::BoxFuture;
+use runstone::{Context, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, Workflow, WorkflowError};
 
 // ── Shared types ───────────────────────────────────────────────────────────
 
@@ -49,7 +49,8 @@ macro_rules! llm_scorer {
                 input: Self::Input,
             ) -> BoxFuture<'static, Result<Self::Output, WorkflowError>> {
                 Box::pin(async move {
-                    let rubric = format!($rubric, prompt = input.prompt, answer = input.actual_output);
+                    let rubric =
+                        format!($rubric, prompt = input.prompt, answer = input.actual_output);
                     let mut result: Score = ctx
                         .step($step, || async {
                             ctx.log(concat!("calling LLM judge for ", $score_name));
@@ -117,7 +118,11 @@ impl Workflow for ScoreToolEfficiency {
                         1.0 - (duplicates as f64 / calls.len() as f64)
                     };
                     let reason = format!("{duplicates} duplicate call(s) out of {}", calls.len());
-                    Ok(Score { name: "tool_efficiency".into(), value: (value * 100.0).round() / 100.0, reason })
+                    Ok(Score {
+                        name: "tool_efficiency".into(),
+                        value: (value * 100.0).round() / 100.0,
+                        reason,
+                    })
                 })
                 .await?;
             Ok(score)
@@ -140,9 +145,18 @@ that demonstrates the scoring system. The agent called several tools to research
 the topic and compile this response."
         ),
         tool_calls: vec![
-            ToolCall { name: "search_database".into(), input: serde_json::json!({"query": "workflow engines"}) },
-            ToolCall { name: "fetch_documentation".into(), input: serde_json::json!({"topic": "rust async"}) },
-            ToolCall { name: "search_database".into(), input: serde_json::json!({"query": "workflow engines"}) }, // duplicate!
+            ToolCall {
+                name: "search_database".into(),
+                input: serde_json::json!({"query": "workflow engines"}),
+            },
+            ToolCall {
+                name: "fetch_documentation".into(),
+                input: serde_json::json!({"topic": "rust async"}),
+            },
+            ToolCall {
+                name: "search_database".into(),
+                input: serde_json::json!({"query": "workflow engines"}),
+            }, // duplicate!
         ],
     }
 }
@@ -196,19 +210,26 @@ impl Workflow for RunAgentWithEval {
             let (content, tool_calls) = run_agent_step(&ctx, input.prompt.clone()).await?;
 
             let conciseness: Score = ctx
-                .call("score_conciseness", PromptOutputPair {
-                    prompt: input.prompt.clone(),
-                    actual_output: content.clone(),
-                })
+                .call(
+                    "score_conciseness",
+                    PromptOutputPair {
+                        prompt: input.prompt.clone(),
+                        actual_output: content.clone(),
+                    },
+                )
                 .await?;
             let helpfulness: Score = ctx
-                .call("score_helpfulness", PromptOutputPair {
-                    prompt: input.prompt.clone(),
-                    actual_output: content.clone(),
-                })
+                .call(
+                    "score_helpfulness",
+                    PromptOutputPair {
+                        prompt: input.prompt.clone(),
+                        actual_output: content.clone(),
+                    },
+                )
                 .await?;
-            let tool_efficiency: Score =
-                ctx.call("score_tool_efficiency", tool_calls.clone()).await?;
+            let tool_efficiency: Score = ctx
+                .call("score_tool_efficiency", tool_calls.clone())
+                .await?;
 
             Ok(EvalOutput {
                 scores: Scores {
@@ -241,21 +262,29 @@ impl Workflow for RunAgentWithParallelEval {
 
             let p = input.prompt.clone();
             let c2 = content.clone();
-            let (conciseness, helpfulness, tool_efficiency): (Score, Score, Score) =
-                futures::try_join!(
-                    async {
-                        ctx.call("score_conciseness", PromptOutputPair { prompt: p, actual_output: c2 })
-                            .await
-                    },
-                    async {
-                        ctx.call("score_helpfulness", PromptOutputPair {
+            let (conciseness, helpfulness, tool_efficiency): (Score, Score, Score) = futures::try_join!(
+                async {
+                    ctx.call(
+                        "score_conciseness",
+                        PromptOutputPair {
+                            prompt: p,
+                            actual_output: c2,
+                        },
+                    )
+                    .await
+                },
+                async {
+                    ctx.call(
+                        "score_helpfulness",
+                        PromptOutputPair {
                             prompt: input.prompt.clone(),
                             actual_output: content.clone(),
-                        })
-                        .await
-                    },
-                    async { ctx.call("score_tool_efficiency", tool_calls.clone()).await }
-                )?;
+                        },
+                    )
+                    .await
+                },
+                async { ctx.call("score_tool_efficiency", tool_calls.clone()).await }
+            )?;
 
             Ok(EvalOutput {
                 scores: Scores {

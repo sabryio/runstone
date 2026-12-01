@@ -3,8 +3,8 @@
 //! work steps.
 
 use futures::future::BoxFuture;
+use runstone::{Context, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, Workflow, WorkflowError};
 
 /// Channel name shared by the workflow (publisher) and the demo client
 /// (subscriber). The TS example calls this `task-progress`.
@@ -29,8 +29,8 @@ impl Workflow for ProcessTask {
     type Input = ProcessTaskInput;
     type Output = ProcessTaskOutput;
 
-    fn config(&self) -> workflow_engine::WorkflowConfig {
-        workflow_engine::WorkflowConfig {
+    fn config(&self) -> runstone::WorkflowConfig {
+        runstone::WorkflowConfig {
             timeout: std::time::Duration::from_secs(60),
             ..Default::default()
         }
@@ -44,10 +44,15 @@ impl Workflow for ProcessTask {
         Box::pin(async move {
             // Publish start event (checkpointed — replays skip the publish).
             ctx.realtime()
-                .publish("task-start", TASK_CHANNEL, "started", serde_json::json!({
-                    "taskId": input.task_id,
-                    "timestamp": crate::util::now_millis() as u64,
-                }))
+                .publish(
+                    "task-start",
+                    TASK_CHANNEL,
+                    "started",
+                    serde_json::json!({
+                        "taskId": input.task_id,
+                        "timestamp": crate::util::now_millis() as u64,
+                    }),
+                )
                 .await?;
 
             let mut processed = 0u32;
@@ -57,12 +62,17 @@ impl Workflow for ProcessTask {
                 // Progress update — each publish is its own named step.
                 let step_name = format!("progress-{i}");
                 ctx.realtime()
-                    .publish(&step_name, TASK_CHANNEL, "progress", serde_json::json!({
-                        "taskId": input.task_id,
-                        "percent": percent,
-                        "step": i,
-                        "total": input.steps,
-                    }))
+                    .publish(
+                        &step_name,
+                        TASK_CHANNEL,
+                        "progress",
+                        serde_json::json!({
+                            "taskId": input.task_id,
+                            "percent": percent,
+                            "step": i,
+                            "total": input.steps,
+                        }),
+                    )
                     .await?;
 
                 // Simulate work (shortened from the TS 1s for demo speed).
@@ -72,11 +82,16 @@ impl Workflow for ProcessTask {
             }
 
             ctx.realtime()
-                .publish("task-complete", TASK_CHANNEL, "completed", serde_json::json!({
-                    "taskId": input.task_id,
-                    "result": format!("Processed {} steps", processed),
-                    "timestamp": crate::util::now_millis() as u64,
-                }))
+                .publish(
+                    "task-complete",
+                    TASK_CHANNEL,
+                    "completed",
+                    serde_json::json!({
+                        "taskId": input.task_id,
+                        "result": format!("Processed {} steps", processed),
+                        "timestamp": crate::util::now_millis() as u64,
+                    }),
+                )
                 .await?;
 
             Ok(ProcessTaskOutput {

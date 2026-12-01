@@ -1,0 +1,35 @@
+[package]
+name = "runstone-http"
+description = "HTTP/JSON adapter and server for Runstone, a durable workflow engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/runstone-http"
+keywords = ["workflow", "orchestration", "durable", "http", "axum"]
+categories = ["web-programming::http-server", "asynchronous"]
+
+[lib]
+name = "runstone_http"
+path = "src/lib.rs"
+
+[dependencies]
+# An adapter depends on the engine core (inner layer), never on the `runstone`
+# umbrella crate — that would make `runstone[http] <-> runstone-http` a cycle.
+runstone-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+# Router tests drive the engine directly through the virtual-time harness.
+runstone-core = { workspace = true, features = ["testing"] }

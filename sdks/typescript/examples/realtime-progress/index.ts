@@ -22,7 +22,7 @@
  * ```
  *
  * Run:
- *   cargo run -p http-server                         # terminal 1 (Rust engine)
+ *   cargo run -p runstone-http                         # terminal 1 (Rust engine)
  *   bun examples/realtime-progress/index.ts worker   # terminal 2 (TypeScript worker)
  *   bun examples/realtime-progress/index.ts client   # terminal 3 (trigger & subscribe)
  */

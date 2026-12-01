@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use embedded_examples::util;
 use embedded_examples::workflows::flight::BookFlight;
-use embedded_examples::workflows::invoice::{InvoiceOutput, ProcessRefund, RefundOutput, SendInvoice};
-use workflow_engine::{Registry, RunFilter};
+use embedded_examples::workflows::invoice::{
+    InvoiceOutput, ProcessRefund, RefundOutput, SendInvoice,
+};
+use runstone::{Registry, RunFilter};
 
 #[tokio::main]
 async fn main() {
@@ -77,9 +79,15 @@ async fn main() {
         .unwrap();
     println!("  Triggered book_flight: {flight_run}");
     let out = util::wait_for_output(&orch, flight_run, Duration::from_secs(30)).await;
-    println!("  ✓ Confirmation: {}", out["confirmation"]["confirmation_number"].as_str().unwrap());
+    println!(
+        "  ✓ Confirmation: {}",
+        out["confirmation"]["confirmation_number"].as_str().unwrap()
+    );
     println!("  ✓ PNR: {}", out["reservation"]["pnr"].as_str().unwrap());
-    println!("  ✓ Transaction: {}", out["payment"]["transaction_id"].as_str().unwrap());
+    println!(
+        "  ✓ Transaction: {}",
+        out["payment"]["transaction_id"].as_str().unwrap()
+    );
 
     // ── Step history for flight booking ───────────────────────────────────
     println!("\n→ Step history for book_flight:");

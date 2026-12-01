@@ -6,7 +6,7 @@
  * - book_flight (Inngest-style step checkpointing)
  *
  * Run:
- *   cargo run -p http-server          # terminal 1 (Rust engine)
+ *   cargo run -p runstone-http          # terminal 1 (Rust engine)
  *   bun examples/full-demo/index.ts      # terminal 2 (TypeScript worker)
  */
 import { createWorkflowClient, createWorker } from "../../src/index.js";

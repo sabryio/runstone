@@ -12,7 +12,7 @@ Simple workflows demonstrating step checkpointing:
 
 **Run:**
 ```bash
-cargo run -p http-server               # terminal 1
+cargo run -p runstone-http               # terminal 1
 bun examples/basic-invoice/index.ts       # terminal 2
 ```
 
@@ -31,7 +31,7 @@ If step 3 fails, retry starts at step 3 without re-running steps 1-2.
 
 **Run:**
 ```bash
-cargo run -p http-server                # terminal 1
+cargo run -p runstone-http                # terminal 1
 bun examples/flight-booking/index.ts       # terminal 2
 ```
 
@@ -57,7 +57,7 @@ const [flight, hotel, car] = await Promise.all([
 
 **Run:**
 ```bash
-cargo run -p http-server                 # terminal 1
+cargo run -p runstone-http                 # terminal 1
 bun examples/parallel-booking/index.ts      # terminal 2
 ```
 
@@ -73,7 +73,7 @@ All workflows combined in a single worker. Shows:
 
 **Run:**
 ```bash
-cargo run -p http-server          # terminal 1
+cargo run -p runstone-http          # terminal 1
 bun examples/full-demo/index.ts      # terminal 2
 ```
 
@@ -142,7 +142,7 @@ const results = await ctx.parallel(
 
 1. **Rust engine running:**
    ```bash
-   cargo run -p http-server
+   cargo run -p runstone-http
    # Listens on http://localhost:8080
    ```
 

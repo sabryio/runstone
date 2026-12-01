@@ -2,8 +2,8 @@
 //! `basic-invoice/process-refund.workflow.ts`.
 
 use futures::future::BoxFuture;
+use runstone::{Context, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, Workflow, WorkflowError};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SendInvoiceInput {

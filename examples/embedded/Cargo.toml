@@ -2,14 +2,18 @@
 name = "embedded-examples"
 version = "0.1.0"
 edition = "2021"
+publish = false
 
 [dependencies]
-workflow-engine = { path = "../.." }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["full"] }
-futures = "0.3"
-reqwest = { version = "0.13.4", features = ["json"] }
-chrono = "0.4"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# The umbrella crate, engine only: `default-features = false` drops the HTTP
+# server. Path (not `workspace = true`) because overriding `default-features`
+# on an inherited dependency needs a newer Cargo/edition than this crate uses.
+runstone = { path = "../../crates/runstone", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

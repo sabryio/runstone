@@ -1,6 +1,6 @@
 /**
  * Centralized HTTP endpoint definitions for workflow engine API.
- * Maps 1:1 with Rust server routes in examples/http-server/src/server.rs
+ * Maps 1:1 with Rust server routes in crates/runstone-http/src/server.rs
  */
 
 // Workflow Execution
@@ -40,7 +40,7 @@ export const ADMIN_DEAD_LETTERS = (workflow: string) => `/admin/dead-letters/${w
 export const ADMIN_DEAD_LETTER_REQUEUE = (id: string) => `/admin/dead-letters/${id}/requeue` as const;
 
 /**
- * Route comparison with Rust server (examples/http-server/src/server.rs):
+ * Route comparison with Rust server (crates/runstone-http/src/server.rs):
  * 
  * Workflow Execution:
  * ✓ POST   /trigger/:workflow              → TRIGGER(workflow)

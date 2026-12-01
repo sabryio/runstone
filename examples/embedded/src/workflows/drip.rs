@@ -8,8 +8,8 @@
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+use runstone::{Context, Workflow, WorkflowError};
 use serde::{Deserialize, Serialize};
-use workflow_engine::{Context, Workflow, WorkflowError};
 
 pub const DAY: Duration = Duration::from_secs(2);
 
@@ -23,7 +23,7 @@ pub struct EmailClickedEvent {
     pub link_url: String,
 }
 
-impl workflow_engine::Event for EmailClickedEvent {
+impl runstone::Event for EmailClickedEvent {
     const NAME: &'static str = "resend/email.clicked";
 }
 
@@ -31,7 +31,11 @@ impl workflow_engine::Event for EmailClickedEvent {
 
 fn send_email(to: &str, subject: &str) -> String {
     println!("[EMAIL] To: {to}, Subject: {subject}");
-    format!("email_{}_{}", crate::util::now_millis(), crate::util::rand_suffix(9))
+    format!(
+        "email_{}_{}",
+        crate::util::now_millis(),
+        crate::util::rand_suffix(9)
+    )
 }
 
 fn lookup_plan(email: &str) -> &'static str {
@@ -114,7 +118,9 @@ impl Workflow for SignupDripCampaign {
 
             // 4. Check the plan; 5. trial offer if still free.
             let plan: String = ctx
-                .step("lookup-plan", || async { Ok(lookup_plan(&email).to_string()) })
+                .step("lookup-plan", || async {
+                    Ok(lookup_plan(&email).to_string())
+                })
                 .await?;
             let mut sent_trial_offer = false;
             if plan != "pro" {

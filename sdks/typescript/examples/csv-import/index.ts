@@ -18,10 +18,10 @@
  *   registry.subscribe("imports/csv.uploaded", "process_csv", |payload| payload);
  *
  * Run:
- *   cargo run -p http-server                  # terminal 1 (Rust engine — with subscription wired)
+ *   cargo run -p runstone-http                  # terminal 1 (Rust engine — with subscription wired)
  *   bun examples/csv-import/index.ts          # terminal 2 (TypeScript worker)
  *
- * NOTE: The subscription must be registered in examples/http-server/src/main.rs
+ * NOTE: The subscription must be registered in crates/runstone-http/src/main.rs
  * before starting the server. See the comment in that file for the exact line.
  */
 import { createWorkflowClient, createWorker } from "../../src/index.js";

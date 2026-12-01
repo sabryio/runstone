@@ -16,7 +16,7 @@ use embedded_examples::util;
 use embedded_examples::workflows::summarize::{
     ChatCompletion, ContentSummarizeEvent, SummarizeContent,
 };
-use workflow_engine::{Event, Registry, RunFilter};
+use runstone::{Event, Registry, RunFilter};
 
 #[tokio::main]
 async fn main() {
@@ -54,7 +54,10 @@ async fn main() {
     println!("  Run ID: {direct_run}");
 
     let out = util::wait_for_output(&orch, direct_run, Duration::from_secs(30)).await;
-    println!("  ✓ Summary created: {}", out["summary_id"].as_str().unwrap());
+    println!(
+        "  ✓ Summary created: {}",
+        out["summary_id"].as_str().unwrap()
+    );
 
     let history = orch.history(direct_run).await.unwrap();
     println!("\n→ Step execution trace:");
@@ -70,7 +73,10 @@ async fn main() {
         client_id: "client_101".into(),
     })
     .unwrap();
-    let (event_id, deliveries) = orch.publish(ContentSummarizeEvent::NAME, payload).await.unwrap();
+    let (event_id, deliveries) = orch
+        .publish(ContentSummarizeEvent::NAME, payload)
+        .await
+        .unwrap();
     println!("  ✓ Event published — event_id: {event_id}");
     println!("  → fan-out triggered {} run(s)", deliveries.len());
 
@@ -85,7 +91,10 @@ async fn main() {
         .unwrap();
     let run = &page.items[0];
     let out = util::wait_for_output(&orch, run.id, Duration::from_secs(30)).await;
-    println!("  ✓ Event-spawned run completed: summary {}", out["summary_id"].as_str().unwrap());
+    println!(
+        "  ✓ Event-spawned run completed: summary {}",
+        out["summary_id"].as_str().unwrap()
+    );
 
     // ── Demo 3: ctx.call note ─────────────────────────────────────────────
     println!("\n═══ Demo 3: Workflow Invocation (ctx.call) ═══");
